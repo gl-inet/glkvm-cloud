@@ -54,6 +54,14 @@ render() {
 # -------- Dispatch by first arg --------
 case "$1" in
   rttys)
+    # A fresh volume has no schema, and the app refuses to start without one.
+    # The image carries a copy so `mkdir database` is enough to begin.
+    if [ ! -f /home/database/schema.sql ] && [ -f /opt/rttys/schema.sql ]; then
+      mkdir -p /home/database
+      cp /opt/rttys/schema.sql /home/database/schema.sql
+      echo "seeded /home/database/schema.sql from the image"
+    fi
+
     # Exported: render reads the environment, so plain shell variables would
     # leave these empty when nothing else (such as compose) sets them.
     export RTTYS_DEVICE_PORT="${RTTYS_DEVICE_PORT:-5912}"
