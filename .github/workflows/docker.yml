@@ -5,6 +5,10 @@ name: Build and publish image
 # main runs it, including the nightly upstream syncs; pull requests run the same
 # build and smoke test but stop before publishing.
 #
+# Images are tagged with the upstream release they were built from (the newest
+# gl-inet/glkvm-cloud tag that is an ancestor of upstream main) as well as
+# `latest`: v3.1.0, 3.1.0 and 3.1.0-<sha>, so a build is identifiable by release.
+#
 # The Dockerfile expects prebuilt binaries (dist/rttys-linux-<arch>) because the
 # Go binary embeds the built web UI (ui/embed.go: //go:embed all:dist), so the
 # UI is built before anything else.
@@ -104,18 +108,41 @@ jobs:
           fi
           echo "image booted and served the web UI over HTTPS (200)"
 
-      - name: Work out the tags
+      - name: Work out the version and tags
         id: tags
         run: |
           set -eu
+          # The image is versioned by the upstream release it is built from: the
+          # newest gl-inet/glkvm-cloud tag that is an ancestor of upstream main,
+          # plus a count of the commits upstream has added since that release.
+          git remote add upstream https://github.com/gl-inet/glkvm-cloud.git 2>/dev/null || true
+          git fetch --tags --force upstream >/dev/null 2>&1 || true
+
+          rel=$(git describe --tags --match 'v[0-9]*' --abbrev=0 upstream/main 2>/dev/null || true)
+          if [ -n "$rel" ]; then
+            version="${rel#v}"
+            distance=$(git rev-list --count "${rel}..upstream/main")
+          else
+            rel="no upstream release"
+            version="0.0.0"
+            distance="unknown"
+          fi
           short=$(git rev-parse --short HEAD)
+
           {
             echo "tags<<EOF"
             echo "${IMAGE}:latest"
-            echo "${IMAGE}:${short}"
+            echo "${IMAGE}:v${version}"
+            echo "${IMAGE}:${version}"
+            echo "${IMAGE}:${version}-${short}"
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
-          echo "tagging ${IMAGE}:latest and ${IMAGE}:${short}"
+          {
+            echo "version=${version}"
+            echo "distance=${distance}"
+            echo "release=${rel}"
+          } >> "$GITHUB_OUTPUT"
+          echo "upstream release ${rel} (${distance} commits since); tagging latest, v${version}, ${version}, ${version}-${short}"
 
       - name: Log in to GitHub Packages
         if: github.event_name != 'pull_request'
@@ -148,6 +175,8 @@ jobs:
           {
             echo "### Image"
             echo "- repository: \`${{ env.IMAGE }}\`"
+            echo "- upstream release: \`${{ steps.tags.outputs.release }}\` (${{ steps.tags.outputs.distance }} commits since)"
+            echo "- tags: \`latest\`, \`v${{ steps.tags.outputs.version }}\`, \`${{ steps.tags.outputs.version }}\`, \`${{ steps.tags.outputs.version }}-$(git rev-parse --short HEAD)\`"
             echo "- architectures: linux/amd64, linux/arm64"
             echo "- published: ${{ github.event_name != 'pull_request' }}"
           } >> "$GITHUB_STEP_SUMMARY"
