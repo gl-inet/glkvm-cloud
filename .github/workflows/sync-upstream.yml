@@ -1,105 +1,119 @@
 name: Sync upstream
 
-# Nightly sync of gl-inet/glkvm-cloud into this fork.
-# 04:00 UTC = 22:00 CST / 23:00 CDT, matching the other fork sensors.
+# Nightly sync of gl-inet/glkvm-cloud into this fork (04:00 UTC = 22:00 CST).
 #
-# The merge uses -X ours so that anything this fork has changed deliberately
-# wins a content conflict, while everything upstream changed non-conflictingly
-# still lands. Workflow paths are reset to the fork's own copy afterwards,
-# because GITHUB_TOKEN is refused a push that adds or edits .github/workflows.
+# main is protected by the "Main Protect" ruleset, so this job cannot push to it
+# directly: it merges upstream into a sync branch, opens a pull request from that
+# branch and merges it.
+#
+# The merge uses -X ours, so anything this fork changed deliberately wins a
+# content conflict while every non-conflicting upstream change still lands.
+#
+# workflow_dispatch takes a base_branch input so the whole path can be exercised
+# against a scratch branch instead of main.
 
 on:
   schedule:
     - cron: "0 4 * * *"
   workflow_dispatch:
+    inputs:
+      base_branch:
+        description: Branch to sync upstream into
+        required: false
+        default: main
 
 permissions:
   contents: write
+  pull-requests: write
 
 concurrency:
   group: sync-upstream
   cancel-in-progress: false
 
+env:
+  UPSTREAM_REPO: gl-inet/glkvm-cloud
+  UPSTREAM_BRANCH: main
+
 jobs:
   sync:
-    name: Merge upstream main
+    name: Merge upstream
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      BASE_BRANCH: ${{ inputs.base_branch || 'main' }}
+      GH_TOKEN: ${{ github.token }}
     steps:
-      - name: Check out the fork
-        uses: actions/checkout@v7
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.base_branch || 'main' }}
           fetch-depth: 0
-          token: ${{ github.token }}
 
       - name: Configure git
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git remote add upstream https://github.com/gl-inet/glkvm-cloud.git 2>/dev/null || true
+          git remote add upstream "https://github.com/${UPSTREAM_REPO}.git" 2>/dev/null || true
 
       - name: Fetch upstream
-        run: git fetch --prune --tags upstream main
+        run: git fetch --prune --tags upstream "$UPSTREAM_BRANCH"
 
       - name: Compare
         id: diff
         run: |
           set -eu
-          up=$(git rev-parse upstream/main)
+          up=$(git rev-parse "upstream/$UPSTREAM_BRANCH")
           base=$(git rev-parse HEAD)
           echo "upstream=$up" >> "$GITHUB_OUTPUT"
           echo "base=$base" >> "$GITHUB_OUTPUT"
           if git merge-base --is-ancestor "$up" HEAD; then
             echo "current=true" >> "$GITHUB_OUTPUT"
-            echo "Already current: fork $base already contains upstream $up"
+            echo "Already current: $BASE_BRANCH at $base already contains upstream $up"
           else
             echo "current=false" >> "$GITHUB_OUTPUT"
-            echo "Fork $base is behind upstream $up"
+            echo "$BASE_BRANCH at $base is behind upstream $up"
             if [ -z "$(git merge-base HEAD "$up" || true)" ]; then
               echo "::error::Histories are unrelated; refusing to merge"
               exit 1
             fi
           fi
 
-      - name: Merge upstream
+      - name: Merge upstream into a sync branch
         if: steps.diff.outputs.current == 'false'
         run: |
           set -eu
           up="${{ steps.diff.outputs.upstream }}"
+          git switch -c sync/upstream
           git merge --no-ff --no-edit -X ours \
-            -m "chore: sync upstream gl-inet/glkvm-cloud@${up:0:7}" "$up"
+            -m "chore: sync upstream ${UPSTREAM_REPO}@${up:0:7}" "$up"
+          git push --force origin HEAD:refs/heads/sync/upstream
 
-      - name: Keep this fork's own workflows
+      - name: Open and merge the pull request
         if: steps.diff.outputs.current == 'false'
         run: |
           set -eu
-          base="${{ steps.diff.outputs.base }}"
-          rm -rf .github/workflows
-          git checkout "$base" -- .github/workflows 2>/dev/null || mkdir -p .github/workflows
-          git add -A .github/workflows
-          if ! git diff --cached --quiet; then
-            git commit --amend --no-edit --quiet
-            echo "Workflow paths reset to the fork's own copy"
+          up="${{ steps.diff.outputs.upstream }}"
+          title="chore: sync upstream ${UPSTREAM_REPO}@${up:0:7}"
+          body="Automatic nightly sync of \`${UPSTREAM_REPO}\` at \`${up}\` into \`${BASE_BRANCH}\`."
+          number=$(gh pr list --base "$BASE_BRANCH" --head sync/upstream --state open --json number --jq '.[0].number // empty')
+          if [ -z "$number" ]; then
+            gh pr create --base "$BASE_BRANCH" --head sync/upstream --title "$title" --body "$body"
+            number=$(gh pr list --base "$BASE_BRANCH" --head sync/upstream --state open --json number --jq '.[0].number')
           fi
-
-      - name: Push
-        if: steps.diff.outputs.current == 'false'
-        run: |
-          set -eu
-          git push origin HEAD:main
-          echo "Pushed $(git rev-parse --short HEAD) to main"
-          git push --tags origin || echo "::warning::upstream tags were not pushed"
+          gh pr merge "$number" --merge --delete-branch
+          echo "merged pull request #$number into $BASE_BRANCH"
 
       - name: Summarise
         if: always()
         run: |
           {
             echo "### Sync upstream"
-            echo "- fork before: \`${{ steps.diff.outputs.base }}\`"
+            echo "- branch: \`$BASE_BRANCH\`"
+            echo "- was: \`${{ steps.diff.outputs.base }}\`"
             echo "- upstream: \`${{ steps.diff.outputs.upstream }}\`"
             if [ "${{ steps.diff.outputs.current }}" = "true" ]; then
-              echo "- result: already current, nothing pushed"
+              echo "- result: already current, nothing to do"
             else
-              echo "- result: merged and pushed as \`$(git rev-parse --short HEAD)\`"
+              echo "- result: merged into \`$BASE_BRANCH\` through a pull request"
             fi
           } >> "$GITHUB_STEP_SUMMARY"
