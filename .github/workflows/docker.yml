@@ -6,7 +6,8 @@ name: CI
 #
 #   CodeQL (go, javascript-typescript)  security-extended queries, SARIF to code scanning
 #   Quality                            eslint, go vet, go test, golangci-lint + gosec
-#   Security                           govulncheck, gitleaks, Trivy (fs + config), hadolint, actionlint
+#   Security                           govulncheck, gitleaks, Trivy (fs + config), OSV malware,
+#                                      Dependabot malware alerts, hadolint, actionlint
 #   Build                              UI, cross-compile, smoke test, Trivy image scan, publish
 #
 # Images are tagged with the upstream release they were built from (the newest
@@ -37,6 +38,7 @@ env:
   # toolchain is pinned to the newest patch: the 1.26.0 standard library carries
   # published advisories that govulncheck rightly refuses to build past.
   GO_VERSION: "1.27.5"
+  OSV_SCANNER_VERSION: v2.7.1
   GOLANGCI_LINT_VERSION: v2.16.0
   TRIVY_VERSION: v0.77.0
   HADOLINT_VERSION: v2.16.1
@@ -220,6 +222,64 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      # Malware. osv.dev republishes the OpenSSF malicious-packages dataset as
+      # MAL-* advisories; ordinary CVEs are already judged by the Trivy gate
+      # above, so this step fails on malicious packages only.
+      - name: Scan dependencies for malicious packages
+        run: |
+          set -euo pipefail
+          base="https://github.com/google/osv-scanner/releases/download/${{ env.OSV_SCANNER_VERSION }}"
+          tmp="$(mktemp -d)"
+          curl --proto '=https' --tlsv1.2 -sSfL -o "${tmp}/osv-scanner_linux_amd64" "${base}/osv-scanner_linux_amd64"
+          curl --proto '=https' --tlsv1.2 -sSfL -o "${tmp}/osv-scanner_SHA256SUMS" "${base}/osv-scanner_SHA256SUMS"
+          ( cd "${tmp}" && grep ' osv-scanner_linux_amd64$' osv-scanner_SHA256SUMS | sha256sum -c - )
+          chmod +x "${tmp}/osv-scanner_linux_amd64"
+          "${tmp}/osv-scanner_linux_amd64" --version
+
+          # --all-vulns reports advisories osv-scanner would otherwise call
+          # unimportant or unreachable: a malicious package is malicious whether
+          # or not this code path reaches it.
+          "${tmp}/osv-scanner_linux_amd64" scan source -r --all-vulns --format json --output-file osv.json . || true
+          jq -r '.results[]? | .packages[]? | . as $p | ($p.vulnerabilities // [])[] | select(.id | startswith("MAL-")) | "\(.id) \($p.package.name)@\($p.package.version)"' osv.json
+          count="$(jq '[.results[]? | .packages[]? | . as $p | ($p.vulnerabilities // [])[] | select(.id | startswith("MAL-"))] | length' osv.json)"
+          echo "malicious-package advisories: ${count}"
+          if [ "${count}" != "0" ]; then
+            echo "::error::${count} malicious package advisories found"
+            exit 1
+          fi
+
+      # The native complement to the OSV scan: Dependabot's own malware alerts,
+      # which also cover ecosystems osv.dev has not republished yet.
+      - name: Check Dependabot malware alerts
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          api="${{ github.api_url }}/repos/${{ github.repository }}/dependabot/alerts?classification=malware&state=open&per_page=100"
+          code="$(curl -sS -o "${RUNNER_TEMP}/malware.json" -w '%{http_code}' \
+            -H "Authorization: Bearer ${GH_TOKEN}" -H 'Accept: application/vnd.github+json' "${api}")"
+          case "${code}" in
+            200)
+              count="$(jq 'length' "${RUNNER_TEMP}/malware.json")"
+              jq -r '.[] | "\(.security_advisory.ghsa_id) \(.dependency.package.name)@\(.dependency.package.version) (\(.dependency.manifest_path))"' "${RUNNER_TEMP}/malware.json"
+              echo "open Dependabot malware alerts: ${count}"
+              if [ "${count}" != "0" ]; then
+                echo "::error::${count} open Dependabot malware alert(s); remove or confirm the package before publishing"
+                exit 1
+              fi
+              ;;
+            403|404)
+              # The Actions token cannot read Dependabot alerts in every setup.
+              # Say so out loud instead of passing quietly: the OSV scan above is
+              # the coverage that definitely ran.
+              echo "::warning::Dependabot malware alerts are not readable with GITHUB_TOKEN (HTTP ${code}); the OSV malicious-package scan above still ran"
+              ;;
+            *)
+              echo "::error::unexpected HTTP ${code} from the Dependabot alerts API"
+              exit 1
+              ;;
+          esac
+
       # The gate and the report are separate runs on purpose: Trivy builds a
       # SARIF document with every severity, so a SARIF run can only ever exit
       # non-zero for findings that are already filtered out of the gate.
@@ -264,6 +324,8 @@ jobs:
             echo "- govulncheck: reachable Go vulnerabilities"
             echo "- gitleaks: committed secrets"
             echo "- Trivy: dependency, secret and configuration findings at HIGH/CRITICAL"
+            echo "- OSV: malicious-package (MAL-*) advisories in the dependency graph"
+            echo "- Dependabot malware alerts: open alerts of classification malware"
             echo "- accepted exceptions: \`.trivyignore.yaml\` ($(grep -c '^  - id:' .trivyignore.yaml) entries)"
           } >> "$GITHUB_STEP_SUMMARY"
 
