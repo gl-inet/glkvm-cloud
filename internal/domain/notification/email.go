@@ -3,7 +3,9 @@ package notification
 import (
 	"crypto/tls"
 	"fmt"
+	"html"
 	"net"
+	"net/mail"
 	"net/smtp"
 	"strings"
 	"time"
@@ -20,6 +22,14 @@ func SendEmail(cfg *SMTPConfig, to []string, subject, htmlBody string) error {
 	if from == "" {
 		from = cfg.Username
 	}
+	if !validAddress(from) {
+		return fmt.Errorf("invalid sender address %q", from)
+	}
+	for _, rcpt := range to {
+		if !validAddress(rcpt) {
+			return fmt.Errorf("invalid recipient address %q", rcpt)
+		}
+	}
 
 	msg := buildMIME(from, to, subject, htmlBody)
 
@@ -33,11 +43,33 @@ func SendEmail(cfg *SMTPConfig, to []string, subject, htmlBody string) error {
 	}
 }
 
+// sanitizeHeader removes the characters that end a header line, which is how a
+// device name or a subject carrying CR/LF could otherwise append headers of its
+// own (Bcc, Content-Type) to the message.
+func sanitizeHeader(v string) string {
+	v = strings.NewReplacer("\r", " ", "\n", " ").Replace(v)
+	return strings.TrimSpace(v)
+}
+
+// validAddress rejects anything that is not a bare addr-spec, so a recipient
+// list cannot smuggle a header through an address either.
+func validAddress(addr string) bool {
+	a, err := mail.ParseAddress(addr)
+	if err != nil {
+		return false
+	}
+	return a.Address == addr && !strings.ContainsAny(addr, "\r\n<>,")
+}
+
 func buildMIME(from string, to []string, subject, htmlBody string) []byte {
 	var b strings.Builder
-	b.WriteString("From: " + from + "\r\n")
-	b.WriteString("To: " + strings.Join(to, ",") + "\r\n")
-	b.WriteString("Subject: " + subject + "\r\n")
+	b.WriteString("From: " + sanitizeHeader(from) + "\r\n")
+	clean := make([]string, 0, len(to))
+	for _, addr := range to {
+		clean = append(clean, sanitizeHeader(addr))
+	}
+	b.WriteString("To: " + strings.Join(clean, ",") + "\r\n")
+	b.WriteString("Subject: " + sanitizeHeader(subject) + "\r\n")
 	b.WriteString("MIME-Version: 1.0\r\n")
 	b.WriteString("Content-Type: text/html; charset=UTF-8\r\n")
 	b.WriteString("Date: " + time.Now().UTC().Format(time.RFC1123Z) + "\r\n")
@@ -126,7 +158,7 @@ func RenderNotificationEmail(title string, fields []EmailField) string {
 		rows.WriteString(fmt.Sprintf(
 			`<tr><td style="padding:8px 12px;color:#666;width:140px;border-bottom:1px solid #f0f0f0;">%s</td>`+
 				`<td style="padding:8px 12px;color:#333;border-bottom:1px solid #f0f0f0;">%s</td></tr>`,
-			f.Label, f.Value))
+			html.EscapeString(f.Label), html.EscapeString(f.Value)))
 	}
 
 	return fmt.Sprintf(`<!DOCTYPE html>
@@ -144,7 +176,7 @@ func RenderNotificationEmail(title string, fields []EmailField) string {
     <p style="color:#999;font-size:12px;margin:0;">This is an automated notification from GLKVM Cloud. Please do not reply.</p>
   </div>
 </div>
-</body></html>`, title, rows.String())
+</body></html>`, html.EscapeString(title), rows.String())
 }
 
 // EmailField is a label/value pair for the email template.
