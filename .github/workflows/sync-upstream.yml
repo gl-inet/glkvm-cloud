@@ -92,15 +92,23 @@ jobs:
         if: steps.diff.outputs.current == 'false'
         run: |
           set -eu
+          # gh pr create/merge go through GraphQL, which the Actions token is
+          # refused (createPullRequest: Resource not accessible by integration),
+          # so every call here is plain REST through gh api.
           up="${{ steps.diff.outputs.upstream }}"
+          owner="${GITHUB_REPOSITORY%%/*}"
           title="chore: sync upstream ${UPSTREAM_REPO}@${up:0:7}"
-          body="Automatic nightly sync of \`${UPSTREAM_REPO}\` at \`${up}\` into \`${BASE_BRANCH}\`."
-          number=$(gh pr list --base "$BASE_BRANCH" --head sync/upstream --state open --json number --jq '.[0].number // empty')
+          body="Automatic nightly sync of ${UPSTREAM_REPO} at ${up} into ${BASE_BRANCH}."
+          number=$(gh api "repos/${GITHUB_REPOSITORY}/pulls?head=${owner}:sync/upstream&base=${BASE_BRANCH}&state=open" --jq '.[0].number // empty')
           if [ -z "$number" ]; then
-            gh pr create --base "$BASE_BRANCH" --head sync/upstream --title "$title" --body "$body"
-            number=$(gh pr list --base "$BASE_BRANCH" --head sync/upstream --state open --json number --jq '.[0].number')
+            number=$(gh api --method POST "repos/${GITHUB_REPOSITORY}/pulls" \
+              -f "title=${title}" -f "head=sync/upstream" -f "base=${BASE_BRANCH}" -f "body=${body}" \
+              --jq .number)
+            echo "opened pull request #$number"
           fi
-          gh pr merge "$number" --merge --delete-branch
+          gh api --method PUT "repos/${GITHUB_REPOSITORY}/pulls/${number}/merge" \
+            -f merge_method=merge --jq '.merged'
+          gh api --method DELETE "repos/${GITHUB_REPOSITORY}/git/refs/heads/sync/upstream" >/dev/null 2>&1 || true
           echo "merged pull request #$number into $BASE_BRANCH"
 
       - name: Summarise
