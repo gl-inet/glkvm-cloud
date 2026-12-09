@@ -1,0 +1,105 @@
+name: Sync upstream
+
+# Nightly sync of gl-inet/glkvm-cloud into this fork.
+# 04:00 UTC = 22:00 CST / 23:00 CDT, matching the other fork sensors.
+#
+# The merge uses -X ours so that anything this fork has changed deliberately
+# wins a content conflict, while everything upstream changed non-conflictingly
+# still lands. Workflow paths are reset to the fork's own copy afterwards,
+# because GITHUB_TOKEN is refused a push that adds or edits .github/workflows.
+
+on:
+  schedule:
+    - cron: "0 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Merge upstream main
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out the fork
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          token: ${{ github.token }}
+
+      - name: Configure git
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream https://github.com/gl-inet/glkvm-cloud.git 2>/dev/null || true
+
+      - name: Fetch upstream
+        run: git fetch --prune --tags upstream main
+
+      - name: Compare
+        id: diff
+        run: |
+          set -eu
+          up=$(git rev-parse upstream/main)
+          base=$(git rev-parse HEAD)
+          echo "upstream=$up" >> "$GITHUB_OUTPUT"
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          if git merge-base --is-ancestor "$up" HEAD; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+            echo "Already current: fork $base already contains upstream $up"
+          else
+            echo "current=false" >> "$GITHUB_OUTPUT"
+            echo "Fork $base is behind upstream $up"
+            if [ -z "$(git merge-base HEAD "$up" || true)" ]; then
+              echo "::error::Histories are unrelated; refusing to merge"
+              exit 1
+            fi
+          fi
+
+      - name: Merge upstream
+        if: steps.diff.outputs.current == 'false'
+        run: |
+          set -eu
+          up="${{ steps.diff.outputs.upstream }}"
+          git merge --no-ff --no-edit -X ours \
+            -m "chore: sync upstream gl-inet/glkvm-cloud@${up:0:7}" "$up"
+
+      - name: Keep this fork's own workflows
+        if: steps.diff.outputs.current == 'false'
+        run: |
+          set -eu
+          base="${{ steps.diff.outputs.base }}"
+          rm -rf .github/workflows
+          git checkout "$base" -- .github/workflows 2>/dev/null || mkdir -p .github/workflows
+          git add -A .github/workflows
+          if ! git diff --cached --quiet; then
+            git commit --amend --no-edit --quiet
+            echo "Workflow paths reset to the fork's own copy"
+          fi
+
+      - name: Push
+        if: steps.diff.outputs.current == 'false'
+        run: |
+          set -eu
+          git push origin HEAD:main
+          echo "Pushed $(git rev-parse --short HEAD) to main"
+          git push --tags origin || echo "::warning::upstream tags were not pushed"
+
+      - name: Summarise
+        if: always()
+        run: |
+          {
+            echo "### Sync upstream"
+            echo "- fork before: \`${{ steps.diff.outputs.base }}\`"
+            echo "- upstream: \`${{ steps.diff.outputs.upstream }}\`"
+            if [ "${{ steps.diff.outputs.current }}" = "true" ]; then
+              echo "- result: already current, nothing pushed"
+            else
+              echo "- result: merged and pushed as \`$(git rev-parse --short HEAD)\`"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
