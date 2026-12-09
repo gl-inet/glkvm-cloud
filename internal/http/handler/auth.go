@@ -176,7 +176,21 @@ func (h *AuthHandler) issueTrustedDevice(c *gin.Context, userID int64) {
 		log.Warn().Err(err).Msg("trusted device: create failed")
 		return
 	}
-	c.SetCookie(trustedDeviceCookieName, token, int(trustedDeviceTTL.Seconds()), "/", "", false, true)
+	c.SetCookie(trustedDeviceCookieName, token, int(trustedDeviceTTL.Seconds()), "/", "", requestIsSecure(c), true)
+}
+
+// requestIsSecure reports whether the browser reached us over TLS, directly or
+// through a proxy that terminates it. Cookies carrying session or trusted-device
+// tokens are only marked Secure when that is true, so a plain-HTTP deployment
+// keeps working while an HTTPS one cannot leak the token over HTTP.
+func requestIsSecure(c *gin.Context) bool {
+	if c == nil || c.Request == nil {
+		return false
+	}
+	if c.Request.TLS != nil {
+		return true
+	}
+	return strings.EqualFold(strings.TrimSpace(c.GetHeader("X-Forwarded-Proto")), "https")
 }
 
 func clientIP(c *gin.Context) string {
@@ -213,7 +227,7 @@ func (h *AuthHandler) Logout(c *gin.Context) {
 	if sid, err := c.Cookie("sid"); err == nil && strings.TrimSpace(sid) != "" {
 		h.sessionStore.Delete(strings.TrimSpace(sid))
 		// 清 cookie
-		c.SetCookie("sid", "", -1, "/", "", false, true)
+		c.SetCookie("sid", "", -1, "/", "", requestIsSecure(c), true)
 	}
 
 	dto.Write(c, dto.Ok(traceID, dto.LogoutResp{}))
