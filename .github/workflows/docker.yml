@@ -220,6 +220,9 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      # The gate and the report are separate runs on purpose: Trivy builds a
+      # SARIF document with every severity, so a SARIF run can only ever exit
+      # non-zero for findings that are already filtered out of the gate.
       - name: Scan dependencies, secrets and configuration
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
@@ -230,9 +233,21 @@ jobs:
           severity: HIGH,CRITICAL
           ignore-unfixed: false
           trivyignores: .trivyignore.yaml
+          format: table
+          exit-code: "1"
+
+      - name: Build the Trivy report for code scanning
+        if: always()
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln,secret,misconfig
+          trivyignores: .trivyignore.yaml
           format: sarif
           output: trivy-fs.sarif
-          exit-code: "1"
+          exit-code: "0"
 
       - name: Upload the Trivy report
         if: always() && hashFiles('trivy-fs.sarif') != ''
