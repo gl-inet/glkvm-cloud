@@ -107,8 +107,8 @@
                                 <BaseText type="body-r">{{ r.email }}</BaseText>
                                 <a-popconfirm
                                     :title="$t('notification.removeRecipientConfirm')"
-                                    :ok-text="$t('common.ok')"
-                                    :cancel-text="$t('common.cancel')"
+                                    :okText="$t('common.ok')"
+                                    :cancelText="$t('common.cancel')"
                                     @confirm="handleRemoveRecipient(r.id)"
                                 >
                                     <BaseButton type="text" danger size="small">{{ $t('common.remove') }}</BaseButton>
@@ -171,7 +171,15 @@ const loadAll = async () => {
         ])
         if (smtpRes.data) {
             const d = smtpRes.data
-            state.smtp = { host: d.host, port: d.port, username: d.username, password: d.password, fromEmail: d.fromEmail, encryption: d.encryption, enabled: d.enabled }
+            state.smtp = {
+                host: d.host,
+                port: d.port,
+                username: d.username,
+                password: d.password,
+                fromEmail: d.fromEmail,
+                encryption: d.encryption,
+                enabled: d.enabled,
+            }
         }
         if (rulesRes.data) {
             state.rules = { deviceOnline: rulesRes.data.deviceOnline, deviceOffline: rulesRes.data.deviceOffline, remoteAccess: rulesRes.data.remoteAccess }

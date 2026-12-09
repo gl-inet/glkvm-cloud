@@ -1,17 +1,22 @@
-name: Build and publish image
+name: CI
 
-# Validates the tree, cross-compiles both router architectures, smoke-tests the
-# resulting image and only then publishes it to GitHub Packages. Every push to
-# main runs it, including the nightly upstream syncs; pull requests run the same
-# build and smoke test but stop before publishing.
+# Everything that must be true before an image is published lives here, and the
+# publish job depends on all of it: if CodeQL, the quality gate or the security
+# gate fails, no image is built or pushed.
+#
+#   CodeQL (go, javascript-typescript)  security-extended queries, SARIF to code scanning
+#   Quality                            eslint, go vet, go test, golangci-lint + gosec
+#   Security                           govulncheck, gitleaks, Trivy (fs + config), hadolint, actionlint
+#   Build                              UI, cross-compile, smoke test, Trivy image scan, publish
 #
 # Images are tagged with the upstream release they were built from (the newest
 # gl-inet/glkvm-cloud tag that is an ancestor of upstream main) as well as
 # `latest`: v3.1.0, 3.1.0 and 3.1.0-<sha>, so a build is identifiable by release.
 #
 # The Dockerfile expects prebuilt binaries (dist/rttys-linux-<arch>) because the
-# Go binary embeds the built web UI (ui/embed.go: //go:embed all:dist), so the
-# UI is built before anything else.
+# Go binary embeds the built web UI (ui/embed.go: //go:embed all:dist). Jobs that
+# only need the Go source tree to compile drop a placeholder into ui/dist rather
+# than paying for a full frontend build.
 
 on:
   push:
@@ -21,23 +26,241 @@ on:
 
 permissions:
   contents: read
-  packages: write
 
 concurrency:
-  group: image-${{ github.ref }}
+  group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 env:
   IMAGE: ghcr.io/${{ github.repository }}
+  GOLANGCI_LINT_VERSION: v2.16.0
+  TRIVY_VERSION: v0.77.0
+  HADOLINT_VERSION: v2.16.1
+  ACTIONLINT_VERSION: v1.7.12
 
 jobs:
-  build:
-    name: Validate, build and publish
+  codeql:
+    name: CodeQL (${{ matrix.language }})
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+      packages: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - language: go
+            build-mode: autobuild
+          - language: javascript-typescript
+            build-mode: none
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Go
+        if: matrix.language == 'go'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Provide the embedded UI placeholder
+        if: matrix.language == 'go'
+        run: |
+          mkdir -p ui/dist
+          printf '<!doctype html><title>codeql placeholder</title>' > ui/dist/index.html
+
+      - name: Initialise CodeQL
+        uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+          queries: security-extended
+
+      - name: Autobuild
+        if: matrix.build-mode == 'autobuild'
+        uses: github/codeql-action/autobuild@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+
+      - name: Analyse
+        uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          category: /language:${{ matrix.language }}
+
+  quality:
+    name: Quality
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: yarn
+          cache-dependency-path: ui/yarn.lock
+
+      - name: Build the web UI
+        working-directory: ui
+        env:
+          HUSKY: "0"
+        run: |
+          yarn install --frozen-lockfile --ignore-scripts
+          yarn build
+
+      - name: Lint the UI
+        working-directory: ui
+        run: yarn lint-all
+
+      - name: Vet and test Go
+        run: |
+          set -eu
+          go vet ./...
+          # TestRttysStress is a ten-minute soak test that boots a live server and
+          # waits for a real device to dial in, so it cannot run on a bare runner.
+          go test -skip 'TestRttysStress' ./...
+
+      - name: Find the upstream merge base
+        id: base
+        run: |
+          set -eu
+          git remote add upstream https://github.com/gl-inet/glkvm-cloud.git 2>/dev/null || true
+          base=""
+          if git fetch --no-tags -q upstream main 2>/dev/null; then
+            base=$(git merge-base HEAD upstream/main 2>/dev/null || true)
+          fi
+          # Fall back to the previous commit if upstream is unreachable; the gate
+          # then judges the current change set rather than the whole fork.
+          [ -n "$base" ] || base=$(git rev-parse HEAD~1 2>/dev/null || git rev-parse HEAD)
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          echo "judging changes since $(git log --oneline -1 "$base")"
+
+      - name: Lint Go (new code only)
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          version: ${{ env.GOLANGCI_LINT_VERSION }}
+          # Inherited findings in upstream files are not this fork's to fix on
+          # every build; anything introduced here is.
+          args: >-
+            --new-from-rev=${{ steps.base.outputs.base }}
+            --output.sarif.path=golangci.sarif
+
+      - name: Upload the lint report
+        if: always() && hashFiles('golangci.sarif') != ''
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          sarif_file: golangci.sarif
+          category: golangci-lint
+
+      - name: Lint the Dockerfile
+        uses: hadolint/hadolint-action@06be81baf89a55ffd0e24b8f04a4185738dd3387 # v3.5.0
+        with:
+          dockerfile: Dockerfile
+          version: ${{ env.HADOLINT_VERSION }}
+          failure-threshold: error
+
+      - name: Lint the workflows
+        run: |
+          set -eu
+          go install "github.com/rhysd/actionlint/cmd/actionlint@${ACTIONLINT_VERSION}"
+          "$(go env GOPATH)/bin/actionlint" -color
+
+  security:
+    name: Security
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # gitleaks walks history to find secrets that were committed and later
+          # removed, so a shallow clone would hide exactly what it is looking for.
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Provide the embedded UI placeholder
+        run: |
+          mkdir -p ui/dist
+          printf '<!doctype html><title>scan placeholder</title>' > ui/dist/index.html
+
+      - name: Check for reachable Go vulnerabilities
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
+          govulncheck ./...
+
+      - name: Check for committed secrets
+        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Scan dependencies, secrets and configuration
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln,secret,misconfig
+          severity: HIGH,CRITICAL
+          ignore-unfixed: false
+          trivyignores: .trivyignore.yaml
+          format: sarif
+          output: trivy-fs.sarif
+          exit-code: "1"
+
+      - name: Upload the Trivy report
+        if: always() && hashFiles('trivy-fs.sarif') != ''
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          sarif_file: trivy-fs.sarif
+          category: trivy-fs
+
+      - name: Summarise accepted risks
+        if: always()
+        run: |
+          {
+            echo "### Security scans"
+            echo "- govulncheck: reachable Go vulnerabilities"
+            echo "- gitleaks: committed secrets"
+            echo "- Trivy: dependency, secret and configuration findings at HIGH/CRITICAL"
+            echo "- accepted exceptions: \`.trivyignore.yaml\` ($(grep -c '^  - id:' .trivyignore.yaml) entries)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    name: Validate, build and publish
+    needs: [codeql, quality, security]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
 
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -60,14 +283,6 @@ jobs:
           yarn --version
           yarn install --frozen-lockfile --ignore-scripts
           yarn build
-
-      - name: Validate
-        run: |
-          set -eu
-          go vet ./...
-          # TestRttysStress is a ten-minute soak test that boots a live server and
-          # waits for a real device to dial in, so it cannot run on a bare runner.
-          go test -skip 'TestRttysStress' ./...
 
       - name: Cross-compile
         run: |
@@ -107,6 +322,19 @@ jobs:
             exit 1
           fi
           echo "image booted and served the web UI over HTTPS (200)"
+
+      - name: Scan the built image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+          scan-type: image
+          image-ref: glkvm-smoke:ci
+          scanners: vuln,secret
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          trivyignores: .trivyignore.yaml
+          format: table
+          exit-code: "1"
 
       - name: Work out the version and tags
         id: tags
@@ -178,5 +406,6 @@ jobs:
             echo "- upstream release: \`${{ steps.tags.outputs.release }}\` (${{ steps.tags.outputs.distance }} commits since)"
             echo "- tags: \`latest\`, \`v${{ steps.tags.outputs.version }}\`, \`${{ steps.tags.outputs.version }}\`, \`${{ steps.tags.outputs.version }}-$(git rev-parse --short HEAD)\`"
             echo "- architectures: linux/amd64, linux/arm64"
+            echo "- gates passed: CodeQL, quality lint/tests, security scans, image scan"
             echo "- published: ${{ github.event_name != 'pull_request' }}"
           } >> "$GITHUB_STEP_SUMMARY"

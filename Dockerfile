@@ -1,4 +1,4 @@
-FROM alpine:latest
+FROM alpine:3.25
 WORKDIR /home
 
 ARG TARGETARCH

@@ -1,0 +1,92 @@
+# Trivy baseline — reviewed exceptions only.
+#
+# Anything not listed here fails the Security job at HIGH or CRITICAL, so this
+# file is the one place where a known finding may be accepted. Every entry
+# names the package, why it is accepted, and when it must be revisited.
+#
+# Rules for editing:
+#   * add an entry only after reading the advisory;
+#   * never extend `expired_at` without re-reading it;
+#   * entries that no longer match are reported by `make scan-audit` and should
+#     be deleted, not left to rot.
+
+vulnerabilities:
+  # ---- vue-i18n 9.x copies pinned by the gl-web-main UI kit ----
+  # gl-web-main@1.0.2 asks for vue-i18n@9; forcing 11 under it risks a silent
+  # runtime break in vendor code we do not control. Upstream owns this bump.
+  - id: CVE-2026-118257
+    paths:
+      - "ui/yarn.lock"
+    statement: "Transitive vue-i18n 9.x pinned by gl-web-main@1.0.2; vendor must move to 10/11."
+    expired_at: 2027-03-31
+  - id: CVE-2026-144407
+    paths:
+      - "ui/yarn.lock"
+    statement: "Transitive vue-i18n 9.x pinned by gl-web-main@1.0.2; vendor must move to 10/11."
+    expired_at: 2027-03-31
+  - id: CVE-2026-144408
+    paths:
+      - "ui/yarn.lock"
+    statement: "Transitive vue-i18n 9.x pinned by gl-web-main@1.0.2; vendor must move to 10/11."
+    expired_at: 2027-03-31
+  - id: CVE-2026-144409
+    paths:
+      - "ui/yarn.lock"
+    statement: "Transitive vue-i18n 9.x pinned by gl-web-main@1.0.2; vendor must move to 10/11."
+    expired_at: 2027-03-31
+
+  # ---- brace-expansion 2.0.2 (build tooling only) ----
+  # Pulled in by glob/minimatch while linting and building the UI; nothing here
+  # reaches the image. Fixing needs a forced major across the toolchain.
+  - id: CVE-2026-69152
+    paths:
+      - "ui/yarn.lock"
+    statement: "brace-expansion build-tool dependency; not shipped in the image."
+    expired_at: 2027-03-31
+  - id: CVE-2026-102276
+    paths:
+      - "ui/yarn.lock"
+    statement: "brace-expansion build-tool dependency; not shipped in the image."
+    expired_at: 2027-03-31
+  - id: CVE-2026-102278
+    paths:
+      - "ui/yarn.lock"
+    statement: "brace-expansion build-tool dependency; not shipped in the image."
+    expired_at: 2027-03-31
+  - id: CVE-2026-13149
+    paths:
+      - "ui/yarn.lock"
+    statement: "brace-expansion build-tool dependency; not shipped in the image."
+    expired_at: 2027-03-31
+  - id: CVE-2026-14257
+    paths:
+      - "ui/yarn.lock"
+    statement: "brace-expansion build-tool dependency; not shipped in the image."
+    expired_at: 2027-03-31
+
+  # ---- minimatch 9.0.3 (build tooling only) ----
+  - id: CVE-2026-26996
+    paths:
+      - "ui/yarn.lock"
+    statement: "minimatch build-tool dependency; not shipped in the image."
+    expired_at: 2027-03-31
+  - id: CVE-2026-27903
+    paths:
+      - "ui/yarn.lock"
+    statement: "minimatch build-tool dependency; not shipped in the image."
+    expired_at: 2027-03-31
+  - id: CVE-2026-27904
+    paths:
+      - "ui/yarn.lock"
+    statement: "minimatch build-tool dependency; not shipped in the image."
+    expired_at: 2027-03-31
+
+misconfigurations:
+  # rttys binds :443 and owns /home/database; dropping to an unprivileged user
+  # needs CAP_NET_BIND_SERVICE plus a chown in the entrypoint, which is an
+  # upstream change rather than something a fork should invent alone.
+  - id: DS-0002
+    paths:
+      - "Dockerfile"
+    statement: "Service binds 443 and owns its volume; non-root needs upstream entrypoint work."
+    expired_at: 2027-03-31

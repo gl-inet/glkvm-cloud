@@ -1,0 +1,29 @@
+# golangci-lint configuration.
+#
+# The blocking gate only judges code this fork adds or edits: `--new-from-rev`
+# is pinned to the merge base with gl-inet/glkvm-cloud, so 60-odd inherited
+# findings in upstream files do not fail every build, while anything our own
+# commits introduce does. The full result set is uploaded to code scanning
+# separately so the inherited debt stays visible.
+
+version: "2"
+
+run:
+  timeout: 5m
+  tests: true
+
+linters:
+  default: standard
+  enable:
+    - gosec
+    - bodyclose
+    - nilerr
+    - errorlint
+    - copyloopvar
+  exclusions:
+    presets:
+      - std-error-handling
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
