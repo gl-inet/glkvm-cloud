@@ -12,6 +12,7 @@ package ldap
 import (
     "crypto/tls"
     "fmt"
+    "os"
     "rttys/xconfig"
     "strings"
     "time"
@@ -19,6 +20,16 @@ import (
     "github.com/go-ldap/ldap/v3"
     "github.com/rs/zerolog/log"
 )
+
+// skipVerifyFromEnv reports whether the operator has explicitly accepted a
+// self-signed LDAP certificate by setting GLKVM_LDAP_INSECURE_SKIP_VERIFY.
+func skipVerifyFromEnv() bool {
+    switch strings.ToLower(strings.TrimSpace(os.Getenv("GLKVM_LDAP_INSECURE_SKIP_VERIFY"))) {
+    case "1", "true", "yes":
+        return true
+    }
+    return false
+}
 
 // LDAP认证器结构体 (LDAP authenticator struct)
 type LDAPAuthenticator struct {
@@ -108,8 +119,10 @@ func (l *LDAPAuthenticator) connect() (*ldap.Conn, error) {
     if l.config.LdapUseTLS {
         // TLS配置 (TLS configuration)
         tlsConfig := &tls.Config{
-            ServerName:         l.config.LdapServer,
-            InsecureSkipVerify: true, // 跳过证书验证以避免自签名证书问题 (Skip certificate verification to avoid self-signed certificate issues)
+            ServerName: l.config.LdapServer,
+            // 证书默认校验；仅有显式选择退出的部署才跳过 (certificates are
+            // verified unless the operator opts out for a self-signed directory)
+            InsecureSkipVerify: skipVerifyFromEnv(), //nolint:gosec // opt-in via GLKVM_LDAP_INSECURE_SKIP_VERIFY; default is verification
         }
 
         if l.config.LdapPort == 636 {
