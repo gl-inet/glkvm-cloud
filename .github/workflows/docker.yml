@@ -1,0 +1,153 @@
+name: Build and publish image
+
+# Validates the tree, cross-compiles both router architectures, smoke-tests the
+# resulting image and only then publishes it to GitHub Packages. Every push to
+# main runs it, including the nightly upstream syncs; pull requests run the same
+# build and smoke test but stop before publishing.
+#
+# The Dockerfile expects prebuilt binaries (dist/rttys-linux-<arch>) because the
+# Go binary embeds the built web UI (ui/embed.go: //go:embed all:dist), so the
+# UI is built before anything else.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: image-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+
+jobs:
+  build:
+    name: Validate, build and publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: yarn
+          cache-dependency-path: ui/yarn.lock
+
+      - name: Build the web UI
+        working-directory: ui
+        env:
+          HUSKY: "0"
+        run: |
+          yarn --version
+          yarn install --frozen-lockfile --ignore-scripts
+          yarn build
+
+      - name: Validate
+        run: |
+          set -eu
+          go vet ./...
+          # TestRttysStress is a ten-minute soak test that boots a live server and
+          # waits for a real device to dial in, so it cannot run on a bare runner.
+          go test -skip 'TestRttysStress' ./...
+
+      - name: Cross-compile
+        run: |
+          set -eu
+          mkdir -p dist
+          for arch in amd64 arm64; do
+            CGO_ENABLED=0 GOOS=linux GOARCH="$arch" \
+              go build -trimpath -ldflags "-s -w" \
+              -o "dist/rttys-linux-$arch" ./cmd/glkvm-cloud
+          done
+          ls -lh dist
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Smoke-test the image
+        run: |
+          set -eu
+          docker buildx build --platform linux/amd64 --load -t glkvm-smoke:ci .
+          mkdir -p /tmp/glkvm-db
+          cp -r docker-compose/database/. /tmp/glkvm-db/
+          printf 'password: smoketest\nlegacy-token-access: false\naddr-user: :18080\n' > /tmp/rttys.conf
+          docker run -d --name smoke \
+            -v /tmp/rttys.conf:/etc/rttys.conf:ro \
+            -v /tmp/glkvm-db:/home/database:rw \
+            -e RTTYS_CONF=/etc/rttys.conf \
+            -p 127.0.0.1:18080:18080 glkvm-smoke:ci
+          code=000
+          for _ in $(seq 1 30); do
+            code=$(curl -sk -o /dev/null -w '%{http_code}' https://127.0.0.1:18080/ || true)
+            [ "$code" = "200" ] && break
+            sleep 1
+          done
+          docker logs smoke | tail -20
+          if [ "$code" != "200" ]; then
+            echo "::error::the image did not serve the web UI (HTTP $code)"
+            exit 1
+          fi
+          echo "image booted and served the web UI over HTTPS (200)"
+
+      - name: Work out the tags
+        id: tags
+        run: |
+          set -eu
+          short=$(git rev-parse --short HEAD)
+          {
+            echo "tags<<EOF"
+            echo "${IMAGE}:latest"
+            echo "${IMAGE}:${short}"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+          echo "tagging ${IMAGE}:latest and ${IMAGE}:${short}"
+
+      - name: Log in to GitHub Packages
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push
+        if: github.event_name != 'pull_request'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.tags.outputs.tags }}
+          provenance: true
+          sbom: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ github.ref_name }}
+
+      - name: Summarise
+        if: always()
+        run: |
+          {
+            echo "### Image"
+            echo "- repository: \`${{ env.IMAGE }}\`"
+            echo "- architectures: linux/amd64, linux/arm64"
+            echo "- published: ${{ github.event_name != 'pull_request' }}"
+          } >> "$GITHUB_STEP_SUMMARY"
