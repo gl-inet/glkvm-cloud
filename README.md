@@ -74,6 +74,14 @@ The installer puts everything in `glkvm_cloud` under the current directory, for 
 
 For x86_64 (amd64) and arm64 (AArch64). See [`docker-compose/README.md`](docker-compose/README.md).
 
+The image runs as the unprivileged user `65532:65532` and carries `CAP_NET_BIND_SERVICE` so it can still listen on `:443`. The database directory is the only host path the container writes, so it must belong to that user:
+
+```bash
+sudo chown -R 65532:65532 ~/glkvm_cloud/database
+```
+
+Without that step the container starts but cannot write its database or the generated certificate, and the platform stays unreachable.
+
 ### Platform Access
 
 When the installation completes, the installer prints the platform URL and the admin username and password, for example:
