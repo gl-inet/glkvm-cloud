@@ -299,7 +299,7 @@ func parseYamlCfg(cfg *Config, conf string) error {
         cfg.OIDCGenericAllowedSubs = splitScopes(s)
     }
 
-    // 3) Username whitelist (preferred_username / name)
+    // 3) Username whitelist (preferred_username)
     if s, err := yamlCfg.Get("oidc-generic-allowed-usernames"); err == nil && strings.TrimSpace(s) != "" {
         cfg.OIDCGenericAllowedUsernames = splitScopes(s)
     }
@@ -314,7 +314,7 @@ func parseYamlCfg(cfg *Config, conf string) error {
         cfg.OIDCAdminGroup = splitScopes(s)
     }
 
-    // OIDC admin users (preferred_username / email whitelist for admin role)
+    // OIDC admin users (verified emails that get the admin role)
     if s, err := yamlCfg.Get("oidc-admin-users"); err == nil && strings.TrimSpace(s) != "" {
         cfg.OIDCAdminUsers = splitScopes(s)
     }

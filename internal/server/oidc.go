@@ -13,6 +13,7 @@ import (
     "math/rand"
     "net/http"
     "net/url"
+    "os"
     "rttys/internal/domain/identity"
     "rttys/internal/domain/user"
     "rttys/internal/pkg/randtoken"
@@ -206,7 +207,13 @@ func oidcCallbackHandler(cfg *xconfig.Config, userSvc *user.Service) gin.Handler
         }
 
         sub, _ := claims["sub"].(string)
-        userEmail, _ = claims["email"].(string)
+        // Only an email the IdP verified identifies the user (see verifiedEmail).
+        userEmail = verifiedEmail(claims)
+        if raw, _ := claims["email"].(string); raw != "" && userEmail == "" &&
+            (len(cfg.OIDCGenericAllowedUsers) > 0 || len(cfg.OIDCAdminUsers) > 0) {
+            log.Warn().Str("sub", sub).Msg("the IdP did not verify this user's email (email_verified is not true), " +
+                "so OIDC_ALLOWED_USERS and OIDC_ADMIN_USERS ignore it; see GLKVM_OIDC_TRUST_UNVERIFIED_EMAIL")
+        }
         userName, _ = claims["name"].(string)
         if userName == "" {
             // Fallback: use email or sub as display name
@@ -244,22 +251,8 @@ func oidcCallbackHandler(cfg *xconfig.Config, userSvc *user.Service) gin.Handler
         preferredUsername, _ := claims["preferred_username"].(string)
 
         // Determine role based on admin group / admin users
-        role := identity.RoleUser
-        hasAdminRule := len(cfg.OIDCAdminGroup) > 0 || len(cfg.OIDCAdminUsers) > 0
-        if hasAdminRule {
-            // Check admin users list (match preferred_username or email)
-            if len(cfg.OIDCAdminUsers) > 0 {
-                if contains(cfg.OIDCAdminUsers, preferredUsername) || contains(cfg.OIDCAdminUsers, userEmail) {
-                    role = identity.RoleAdmin
-                }
-            }
-            // Check admin group membership
-            if role != identity.RoleAdmin && len(cfg.OIDCAdminGroup) > 0 {
-                groups := extractStringSlice(claims["groups"])
-                if intersects(groups, cfg.OIDCAdminGroup) {
-                    role = identity.RoleAdmin
-                }
-            }
+        role := oidcRole(cfg, userEmail, claims)
+        if len(cfg.OIDCAdminGroup) > 0 || len(cfg.OIDCAdminUsers) > 0 {
             log.Info().
                 Str("sub", sub).
                 Str("email", userEmail).
@@ -345,11 +338,58 @@ func generateRandomString(length int) string {
     return base64.URLEncoding.EncodeToString(b)[:length]
 }
 
-func isOIDCUserAllowed(cfg *xconfig.Config, claims map[string]interface{}) bool {
+// verifiedEmail returns the email claim only when the IdP verified it:
+// email_verified is true, as a boolean or the string "true". Otherwise whoever
+// can set the email of an IdP account could claim an allowed or an admin
+// address. GLKVM_OIDC_TRUST_UNVERIFIED_EMAIL=true trusts the claim anyway, for
+// an IdP that never sends email_verified and where users cannot change their
+// email.
+func verifiedEmail(claims map[string]interface{}) string {
     email, _ := claims["email"].(string)
+    if email == "" {
+        return ""
+    }
+    switch v := claims["email_verified"].(type) {
+    case bool:
+        if v {
+            return email
+        }
+    case string:
+        if strings.EqualFold(strings.TrimSpace(v), "true") {
+            return email
+        }
+    }
+    if trustUnverifiedEmail() {
+        return email
+    }
+    return ""
+}
+
+func trustUnverifiedEmail() bool {
+    switch strings.ToLower(strings.TrimSpace(os.Getenv("GLKVM_OIDC_TRUST_UNVERIFIED_EMAIL"))) {
+    case "1", "true", "yes":
+        return true
+    }
+    return false
+}
+
+// oidcRole returns the role a new OIDC user gets. OIDC_ADMIN_USERS matches only
+// the verified email: preferred_username is not unique, and many IdPs let users
+// change it, so it cannot grant admin.
+func oidcRole(cfg *xconfig.Config, verifiedEmail string, claims map[string]interface{}) identity.Role {
+    if contains(cfg.OIDCAdminUsers, verifiedEmail) {
+        return identity.RoleAdmin
+    }
+    if intersects(extractStringSlice(claims["groups"]), cfg.OIDCAdminGroup) {
+        return identity.RoleAdmin
+    }
+    return identity.RoleUser
+}
+
+func isOIDCUserAllowed(cfg *xconfig.Config, claims map[string]interface{}) bool {
+    email := verifiedEmail(claims)
     sub, _ := claims["sub"].(string)
     preferredUsername, _ := claims["preferred_username"].(string)
-    name, _ := claims["name"].(string)
 
     // 1) Email whitelist
     if len(cfg.OIDCGenericAllowedUsers) > 0 {
@@ -365,13 +405,10 @@ func isOIDCUserAllowed(cfg *xconfig.Config, claims map[string]interface{}) bool 
         }
     }
 
-    // 3) Username whitelist (preferred_username > name)
+    // 3) Username whitelist: preferred_username only, never the display name,
+    // which users can set at almost any IdP
     if len(cfg.OIDCGenericAllowedUsernames) > 0 {
-        u := preferredUsername
-        if u == "" {
-            u = name
-        }
-        if !contains(cfg.OIDCGenericAllowedUsernames, u) {
+        if !contains(cfg.OIDCGenericAllowedUsernames, preferredUsername) {
             return false
         }
     }
