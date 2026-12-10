@@ -88,12 +88,13 @@ cd glkvm-cloud/docker-compose/
    域名随意，路径必须是 `/auth/oidc/callback`
    示例：`https://your-domain.example.com/auth/oidc/callback`
 - `OIDC_SCOPES`：请求的 OIDC Scope（默认 `"openid profile email"`）
-- `OIDC_ALLOWED_USERS`：允许的邮箱或域（可选）
+- `OIDC_ALLOWED_USERS`：允许的邮箱或域（可选）。只认 IdP 核实过的邮箱（`email_verified`）
    示例：`user@example.com,@example.com`
 - `OIDC_ALLOWED_SUBS`：允许的 OIDC `sub` ID 列表（可选）
-- `OIDC_ALLOWED_USERNAMES`：允许的用户名列表（可选）
+- `OIDC_ALLOWED_USERNAMES`：允许的用户名列表，按 `preferred_username` 匹配（可选）
 - `OIDC_ALLOWED_GROUPS`：允许的用户组列表（可选）
-- `OIDC_ADMIN_GROUP` / `OIDC_ADMIN_USERS`：给予管理员角色的用户组，以及按 `preferred_username` 或邮箱匹配的用户，逗号分隔（可选）。其他 OIDC 用户为运维员角色
+- `OIDC_ADMIN_GROUP` / `OIDC_ADMIN_USERS`：给予管理员角色的用户组，以及 IdP 核实过的邮箱，逗号分隔（可选）。用户名不算。其他 OIDC 用户为运维员角色
+- `GLKVM_OIDC_TRUST_UNVERIFIED_EMAIL`：设为 `true` 后，IdP 没核实过的邮箱也参与匹配，用于根本不发 `email_verified` 的 IdP，例如 Microsoft Entra ID（默认 `false`）。只有用户无法在 IdP 里自己修改邮箱时才可以打开，否则任何人都能冒充允许的邮箱或管理员邮箱
 
 所有配置都在 `.env` 里改，不用动 `docker-compose.yml`、模板和脚本。
 

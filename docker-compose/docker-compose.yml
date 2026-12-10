@@ -58,6 +58,8 @@ services:
       OIDC_ALLOWED_GROUPS: ${OIDC_ALLOWED_GROUPS:-}
       OIDC_ADMIN_GROUP: ${OIDC_ADMIN_GROUP:-}
       OIDC_ADMIN_USERS: ${OIDC_ADMIN_USERS:-}
+      # Only emails the IdP verified match the lists above; true trusts any.
+      GLKVM_OIDC_TRUST_UNVERIFIED_EMAIL: ${GLKVM_OIDC_TRUST_UNVERIFIED_EMAIL:-false}
 
       # ---- Selfhost WebUI URL ----
       SELFHOST_WEBUI_URL: ${SELFHOST_WEBUI_URL:-}
