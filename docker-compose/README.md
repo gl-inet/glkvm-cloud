@@ -64,7 +64,8 @@ You need Docker and Docker Compose 1.27 or later, or the `docker compose` plugin
    - `LDAP_ENABLED`: set to `true` to enable LDAP authentication (default: `false`)
    - `LDAP_SERVER`: LDAP server hostname or IP address
    - `LDAP_PORT`: LDAP server port (default: `389`, for TLS use `636`)
-   - `LDAP_USE_TLS`: set to `true` to enable TLS encryption (default: `false`)
+   - `LDAP_USE_TLS`: set to `true` to enable TLS encryption (default: `false`). The server certificate must be valid for `LDAP_SERVER`: a self-signed certificate, or an IP address the certificate does not list, makes LDAP login fail
+   - `GLKVM_LDAP_INSECURE_SKIP_VERIFY`: set to `true` to skip that certificate check, for a self-signed certificate only (default: `false`)
    - `LDAP_BIND_DN`: service account distinguished name
    - `LDAP_BIND_PASSWORD`: service account password
    - `LDAP_BASE_DN`: search base for user queries

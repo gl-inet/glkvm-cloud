@@ -38,6 +38,8 @@ services:
       LDAP_ALLOWED_USERS: ${LDAP_ALLOWED_USERS:-}
       LDAP_ADMIN_GROUP: ${LDAP_ADMIN_GROUP:-}
       LDAP_ADMIN_USERS: ${LDAP_ADMIN_USERS:-}
+      # The LDAP server's TLS certificate is verified; true skips that check.
+      GLKVM_LDAP_INSECURE_SKIP_VERIFY: ${GLKVM_LDAP_INSECURE_SKIP_VERIFY:-false}
 
       # ---- OIDC Authentication ----
       OIDC_ENABLED: ${OIDC_ENABLED:-false}

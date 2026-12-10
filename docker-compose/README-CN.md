@@ -64,7 +64,8 @@ cd glkvm-cloud/docker-compose/
 - `LDAP_ENABLED`：设为 `true` 启用 LDAP（默认 `false`）
 - `LDAP_SERVER`：LDAP 服务器域名或 IP
 - `LDAP_PORT`：端口（默认 `389`，TLS 使用 `636`）
-- `LDAP_USE_TLS`：设为 `true` 启用 TLS 加密（默认 `false`）
+- `LDAP_USE_TLS`：设为 `true` 启用 TLS 加密（默认 `false`）。服务器证书必须对 `LDAP_SERVER` 有效：自签证书，或填的 IP 不在证书里，都会导致 LDAP 登录失败
+- `GLKVM_LDAP_INSECURE_SKIP_VERIFY`：设为 `true` 跳过上述证书校验，仅用于自签证书（默认 `false`）
 - `LDAP_BIND_DN`：服务账号 DN
 - `LDAP_BIND_PASSWORD`：服务账号密码
 - `LDAP_BASE_DN`：用户查询的 Base DN
