@@ -1,14 +1,14 @@
 FROM alpine:3.25
 
-# Run as an unprivileged user. The web UI listens on :443 by default, so the
-# binary carries CAP_NET_BIND_SERVICE instead of the container carrying root.
-# The rendered config, the database and the generated PKI live under /home, and
-# the default log path is /var/log/rttys.log, so both trees belong to the
-# runtime user.
+# rttys runs as an unprivileged user. The rendered config, the database and the
+# generated PKI live under /home, and the default log path is
+# /var/log/rttys.log. Root owns those directories and the runtime group may
+# write them, so both can: root may lack every capability (cap_drop: ALL).
 RUN addgroup -g 65532 -S rttys \
  && adduser -u 65532 -S -G rttys -h /home -s /sbin/nologin rttys \
  && mkdir -p /home/database /var/log \
- && chown -R 65532:65532 /home /var/log
+ && chown root:65532 /home /home/database /var/log \
+ && chmod 0775 /home /home/database /var/log
 
 WORKDIR /home
 
@@ -24,12 +24,18 @@ COPY ./docker-compose/templates/rttys.conf.template /tpl/rttys.conf.tmpl
 COPY ./docker-compose/templates/turnserver.conf.template /tpl/turnserver.conf.tmpl
 RUN chmod 0755 /docker-entrypoint.sh
 
-# hadolint ignore=DL3018  # libcap is installed only to set the file capability
-RUN apk add --no-cache libcap \
- && setcap cap_net_bind_service=+ep /usr/bin/rttys \
- && apk del libcap
+# No file capability on rttys: the kernel refuses to start such a binary, even
+# as root, in a container whose capabilities exclude it. The web UI still
+# listens on :443 as the runtime user, because Docker opens low ports to
+# unprivileged users in a container's own network namespace.
+# hadolint ignore=DL3018
+RUN apk add --no-cache su-exec
 
-USER 65532:65532
+# No USER: the container starts as root so the entrypoint can take over data
+# that releases running as root left on the host (the database and the
+# operator's certificate), then it starts rttys as 65532:65532. The bundle's
+# docker-compose.yml runs its own copy of the entrypoint, and an older copy
+# keeps running rttys as root, as before.
 
 # The web UI is the only thing this container is for, and its port is
 # configurable, so read the rendered config and fall back to the default.

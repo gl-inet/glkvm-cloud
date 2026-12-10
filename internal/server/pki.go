@@ -4,6 +4,7 @@ import (
 	"crypto/tls"
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"rttys/internal/pkg/pki"
 	"rttys/xconfig"
@@ -57,11 +58,22 @@ func setupPKI(cfg *xconfig.Config, dir string) error {
 // directory mount first, then the per-file mounts of earlier compose files.
 // The sample certificate those older bundles shipped is skipped because its
 // private key was published with it.
+//
+// When the container entrypoint drops root, it copies those files to a
+// directory the runtime user can read and names it in GLKVM_WEB_CERT_DIR.
 func operatorWebCert() (string, string, bool) {
-	for _, pair := range [][2]string{
+	pairs := [][2]string{
 		{xconfig.WebCertFile, xconfig.WebKeyFile},
 		{xconfig.SslCert, xconfig.SslKey},
-	} {
+	}
+	if dir := os.Getenv("GLKVM_WEB_CERT_DIR"); dir != "" {
+		for i := range pairs {
+			for j := range pairs[i] {
+				pairs[i][j] = filepath.Join(dir, filepath.Base(pairs[i][j]))
+			}
+		}
+	}
+	for _, pair := range pairs {
 		certPEM, err := os.ReadFile(pair[0])
 		if err != nil {
 			continue

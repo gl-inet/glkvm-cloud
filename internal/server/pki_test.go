@@ -109,3 +109,42 @@ func verifiesWith(t *testing.T, leafFile, caFile string) bool {
 	_, err = leaf.Verify(x509.VerifyOptions{Roots: pool, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}})
 	return err == nil
 }
+
+func TestOperatorWebCertFromCopyDir(t *testing.T) {
+	discardLogFile()
+	// A usable pair: the web certificate the server generates for itself.
+	cfg := xconfig.Config{WebrtcIP: "192.0.2.10"}
+	if err := setupPKI(&cfg, t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	cert, err := os.ReadFile(cfg.SslCert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := os.ReadFile(cfg.SslKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Both the v3.0 names and the per-file names of earlier bundles are read
+	// from the copy the entrypoint made.
+	for _, names := range [][2]string{{"glkvm.cer", "glkvm.key"}, {"glkvm_cer", "glkvm_key"}} {
+		dir := t.TempDir()
+		for name, data := range map[string][]byte{names[0]: cert, names[1]: key} {
+			if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Setenv("GLKVM_WEB_CERT_DIR", dir)
+		c, k, ok := operatorWebCert()
+		if !ok || c != filepath.Join(dir, names[0]) || k != filepath.Join(dir, names[1]) {
+			t.Errorf("%v: got %s/%s ok=%v, want the copies in %s", names, c, k, ok, dir)
+		}
+	}
+
+	// An empty copy means the operator mounted no certificate.
+	t.Setenv("GLKVM_WEB_CERT_DIR", t.TempDir())
+	if c, _, ok := operatorWebCert(); ok {
+		t.Errorf("got %s from an empty copy directory", c)
+	}
+}

@@ -37,9 +37,10 @@ certificate in place as described in the main README.
   the same number, so `.env` values must be free on the host.
 - `database/` is the only host path written by the container. It holds the
   SQLite database and the generated web certificate (`database/pki`).
-- The container runs as `65532:65532` and carries `CAP_NET_BIND_SERVICE` so that
-  `443` still binds. A `database` directory owned by another user is the usual
-  cause of a container that starts but never serves the UI.
+- The container runs as `65532:65532`. `443` still binds because Docker lets
+  unprivileged users bind low ports in a container's own network namespace (not
+  with `network_mode: host`). A `database` directory owned by another user is
+  the usual cause of a container that starts but never serves the UI.
 
 This bundle passes only the settings listed in `.env.example` through to the
 container. LDAP and OIDC are not among them — for directory sign-in, take the

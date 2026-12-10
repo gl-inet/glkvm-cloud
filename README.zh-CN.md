@@ -74,6 +74,8 @@ Ubuntu 20.04、Debian 11 等较老的系统自带的 Docker Compose 读不了部
 
 支持 x86_64（amd64）和 arm64（AArch64），见 [`docker-compose/README-CN.md`](docker-compose/README-CN.md)。
 
+平台以非特权用户 `65532:65532` 运行。容器以 root 启动，只是为了把 `database/` 交给这个用户，所以宿主机上这个目录里的文件属主是 65532。
+
 ### 平台访问
 
 安装完成后，安装脚本会在控制台输出平台地址和管理员的用户名、密码，例如：

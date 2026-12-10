@@ -51,6 +51,47 @@ render() {
   done
 }
 
+# -------- Runtime user for rttys --------
+# The container starts as root and runs rttys as this user. Where that cannot
+# work, rttys keeps running as root, as releases before v3.2 did.
+RUN_AS="65532:65532"
+WEB_CERT_COPY=/run/rttys/certificate
+
+# can_drop_privileges reports whether rttys can start as $RUN_AS here.
+can_drop_privileges() {
+  command -v su-exec >/dev/null 2>&1 || return 1   # an image older than v3.2
+  su-exec "$RUN_AS" true 2>/dev/null || return 1    # setuid/setgid dropped
+  # Ports below this limit need root. Docker sets it to 0 in a container's own
+  # network namespace; with host networking it is usually 1024.
+  limit="$(cat /proc/sys/net/ipv4/ip_unprivileged_port_start 2>/dev/null)"
+  for port in "$RTTYS_WEBUI_PORT" "$RTTYS_HTTP_PROXY_PORT" \
+              "$RTTYS_DEVICE_PORT" "$RTTYS_DEVICE_MTLS_PORT"; do
+    [ "$port" -ge "$limit" ] 2>/dev/null || return 1
+  done
+}
+
+# hand_over gives $RUN_AS what rttys reads and writes: the database directory,
+# which releases running as root left owned by root, the rendered config, and a
+# private copy of the operator's web certificate, whose key on the read-only
+# mount is usually readable by root only.
+hand_over() {
+  # Only entries not owned yet, so a restart does not touch every file.
+  find /home/database \( ! -user 65532 -o ! -group 65532 \) -exec chown -h "$RUN_AS" {} + 2>/dev/null
+  [ -z "$(find /home/database \( ! -user 65532 -o ! -group 65532 \) | head -n 1)" ] || return 1
+  chown "$RUN_AS" /home/rttys.conf || return 1
+
+  # Copied on every start, as the operator may have replaced or removed it.
+  rm -rf "$WEB_CERT_COPY" || return 1
+  for f in glkvm.cer glkvm.key glkvm_cer glkvm_key; do
+    [ -f "/home/certificate/$f" ] || continue
+    mkdir -p "$WEB_CERT_COPY" && cp "/home/certificate/$f" "$WEB_CERT_COPY/$f" || return 1
+  done
+  if [ -d "$WEB_CERT_COPY" ]; then
+    chown -R "$RUN_AS" "$WEB_CERT_COPY" && chmod -R go-rwx "$WEB_CERT_COPY" || return 1
+    export GLKVM_WEB_CERT_DIR="$WEB_CERT_COPY"
+  fi
+}
+
 # -------- Dispatch by first arg --------
 case "$1" in
   rttys)
@@ -84,7 +125,14 @@ case "$1" in
       OIDC_REDIRECT_URL OIDC_CLIENT_SECRET OIDC_SCOPES OIDC_ALLOWED_USERS OIDC_ISSUER \
       OIDC_ALLOWED_SUBS OIDC_ALLOWED_USERNAMES OIDC_ALLOWED_GROUPS \
       OIDC_ADMIN_GROUP OIDC_ADMIN_USERS
+    chmod 0600 /home/rttys.conf   # it holds the passwords
 
+    if [ "$(id -u)" = 0 ]; then
+      if can_drop_privileges && hand_over; then
+        exec su-exec "$RUN_AS" rttys -c /home/rttys.conf
+      fi
+      echo "warning: rttys cannot run as $RUN_AS here, so it runs as root" >&2
+    fi
     exec rttys -c /home/rttys.conf
     ;;
 

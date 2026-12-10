@@ -12,8 +12,9 @@ services:
     image: ${GLKVM_IMAGE:-glzhitong/glkvm-cloud}:${GLKVM_TAG:-latest}
     container_name: glkvm_cloud
     restart: unless-stopped
-    # The image already runs as 65532:65532; stating it here keeps the volume
-    # ownership obvious.
+    # Without this line the image starts as root, hands database/ to
+    # 65532:65532 and runs rttys as that user. With it, nothing runs as root,
+    # so database/ must already be owned by 65532 - see the chown above.
     user: "65532:65532"
     environment:
       GLKVM_ACCESS_IP: ${GLKVM_ACCESS_IP:-}
