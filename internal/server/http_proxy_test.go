@@ -342,3 +342,20 @@ func TestProxyRedirectStyle(t *testing.T) {
 		})
 	}
 }
+
+// A port outside the 16-bit range used to wrap silently when converted to
+// uint16, so "1.2.3.4:65536+1" dialled port 0 and "70000" dialled 4464.
+func TestHttpProxyValidAddrRejectsOutOfRangePorts(t *testing.T) {
+	good := []string{"10.0.0.5:443", "10.0.0.5:1", "10.0.0.5:65535", "10.0.0.5"}
+	for _, addr := range good {
+		if _, _, err := httpProxyVaildAddr(addr); err != nil {
+			t.Errorf("httpProxyVaildAddr(%q) returned error: %v", addr, err)
+		}
+	}
+	bad := []string{"10.0.0.5:0", "10.0.0.5:65536", "10.0.0.5:70000", "10.0.0.5:-1", "10.0.0.5:abc"}
+	for _, addr := range bad {
+		if _, _, err := httpProxyVaildAddr(addr); err == nil {
+			t.Errorf("httpProxyVaildAddr(%q) accepted an invalid port", addr)
+		}
+	}
+}

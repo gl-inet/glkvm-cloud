@@ -656,7 +656,10 @@ func httpProxyVaildAddr(addr string) (net.IP, uint16, error) {
 		return nil, 0, errors.New("invalid IPv4 Addr")
 	}
 
-	port, _ := strconv.Atoi(ports)
+	port, err := strconv.Atoi(ports)
+	if err != nil || port < 1 || port > 65535 {
+		return nil, 0, errors.New("invalid port")
+	}
 
 	return ip, uint16(port), nil
 }

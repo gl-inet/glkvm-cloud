@@ -19,7 +19,7 @@
                             />
                             <a-range-picker
                                 v-model:value="state.dateRange"
-                                :show-time="rangeShowTime"
+                                :showTime="rangeShowTime"
                                 format="YYYY-MM-DD HH:mm"
                                 style="width: 340px; margin-right: 8px;"
                                 :placeholder="[$t('deviceLog.createTime'), $t('deviceLog.endTime')]"

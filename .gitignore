@@ -15,3 +15,8 @@
 
 .vscode
 .idea
+
+# Local build output and lint cache
+dist/
+.eslintcache
+osv.json
