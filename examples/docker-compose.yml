@@ -1,4 +1,4 @@
-# Minimal deployment of ghcr.io/wickedyoda/glkvm-cloud.
+# Minimal deployment of GLKVM Cloud from a published image.
 #
 #   cp .env.example .env        # then edit it
 #   sudo mkdir -p database && sudo chown -R 65532:65532 database
@@ -9,7 +9,7 @@
 # /home/rttys.conf inside the container on every start.
 services:
   rttys:
-    image: ${GLKVM_IMAGE:-ghcr.io/wickedyoda/glkvm-cloud}:${GLKVM_TAG:-latest}
+    image: ${GLKVM_IMAGE:-glzhitong/glkvm-cloud}:${GLKVM_TAG:-latest}
     container_name: glkvm_cloud
     restart: unless-stopped
     # The image already runs as 65532:65532; stating it here keeps the volume
