@@ -17,13 +17,14 @@ deployment only needs these files and a writable `database` directory.
 mkdir -p glkvm && cd glkvm
 cp /path/to/examples/docker-compose.yml .
 cp /path/to/examples/.env.example .env
-# edit .env: set RTTYS_PASS (and RTTYS_TOKEN for old firmware)
+# edit .env: RTTYS_PASS is required (the app exits without it);
+# add RTTYS_TOKEN only if you turn legacy token access on for old firmware
 
 mkdir -p database
 sudo chown -R 65532:65532 database   # the container runs unprivileged
 
 docker compose up -d
-docker compose logs -f rttys        # prints the admin password when RTTYS_PASS is empty
+docker compose logs -f rttys        # start-up configuration with secrets masked
 ```
 
 Open `https://<server>/` and accept the self-signed certificate, or put a real
@@ -39,6 +40,11 @@ certificate in place as described in the main README.
 - The container runs as `65532:65532` and carries `CAP_NET_BIND_SERVICE` so that
   `443` still binds. A `database` directory owned by another user is the usual
   cause of a container that starts but never serves the UI.
+
+This bundle passes only the settings listed in `.env.example` through to the
+container. LDAP and OIDC are not among them — for directory sign-in, take the
+environment block from `docker-compose/docker-compose.yml` and the matching keys
+from `docker-compose/.env.example`.
 
 ## Upgrading
 
