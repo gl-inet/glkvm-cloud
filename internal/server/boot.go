@@ -82,6 +82,9 @@ func RunFromEnv() error {
         go StartSignalHandler()
     }
 
+    // As PID 1 in the container, collect the orphans the kernel hands over.
+    startReaper()
+
     if err := setupPKI(&cfg, xconfig.PKIDir); err != nil {
         return err
     }
