@@ -76,7 +76,7 @@ func RegisterAPIRoutes(r *gin.Engine, d Deps) {
     })
 
     // public
-    r.POST("/api/login", authH.Login)
+    r.POST("/api/login", middleware.LoginCSRF(), authH.Login)
 
     // authed group
     api := r.Group("/api")

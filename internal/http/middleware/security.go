@@ -15,7 +15,8 @@ import (
 const AuthViaCookieKey = "authViaCookie"
 
 // RequestIsSecureHTTP reports whether the client reached the server over TLS,
-// either directly or through a reverse proxy that sets X-Forwarded-Proto.
+// either directly or through a reverse proxy that sets X-Forwarded-Proto
+// (including "wss" sent by proxies such as Traefik on WebSocket upgrades).
 func RequestIsSecureHTTP(r *http.Request) bool {
 	if r == nil {
 		return false
@@ -24,7 +25,7 @@ func RequestIsSecureHTTP(r *http.Request) bool {
 		return true
 	}
 	fp := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Proto"), ",")[0])
-	return strings.EqualFold(fp, "https")
+	return strings.EqualFold(fp, "https") || strings.EqualFold(fp, "wss")
 }
 
 // RequestIsSecure is the gin.Context wrapper for RequestIsSecureHTTP.
@@ -148,22 +149,48 @@ func originMatchesRequest(rawURL string, r *http.Request) bool {
 	return gotScheme == wantScheme && gotHost == wantHost
 }
 
-// SameOriginRequest reports whether r carries a valid Origin header matching
-// the request's own scheme, host, and port. Used for WebSocket CheckOrigin.
+// SameOriginRequest reports whether r originates from the platform's own
+// origin. Used for WebSocket CheckOrigin.
+//
+// When a modern browser asserts Sec-Fetch-Site: same-origin (a forbidden header
+// that neither cross-site nor same-site cross-port/subdomain pages can forge),
+// it is trusted even when an upstream reverse proxy alters scheme/port headers.
 func SameOriginRequest(r *http.Request) bool {
 	if r == nil {
 		return false
 	}
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
 	if sfs := strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")); sfs != "" {
-		if !strings.EqualFold(sfs, "same-origin") && !strings.EqualFold(sfs, "none") {
+		if strings.EqualFold(sfs, "same-origin") {
+			return origin != "" && !strings.EqualFold(origin, "null")
+		}
+		if !strings.EqualFold(sfs, "none") {
 			return false
 		}
 	}
-	origin := strings.TrimSpace(r.Header.Get("Origin"))
 	if origin == "" {
 		return false
 	}
 	return originMatchesRequest(origin, r)
+}
+
+// SameOriginNavigation guards cookie-authenticated navigation endpoints such as
+// /web/:devid/... so a same-site device page (e.g. :10443) or cross-site page
+// cannot pivot the browser into opening another device.
+func SameOriginNavigation(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	if sfs := strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")); sfs != "" {
+		return strings.EqualFold(sfs, "same-origin") || strings.EqualFold(sfs, "none")
+	}
+	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
+		return originMatchesRequest(origin, r)
+	}
+	if referer := strings.TrimSpace(r.Header.Get("Referer")); referer != "" {
+		return originMatchesRequest(referer, r)
+	}
+	return true
 }
 
 func isSafeMethod(m string) bool {
@@ -174,35 +201,34 @@ func isSafeMethod(m string) bool {
 	return false
 }
 
-// CSRF guards cookie-authenticated state-changing API endpoints against
-// cross-site and cross-origin (including cross-port/cross-subdomain) forgery.
-// Callers authenticating via Authorization: Bearer or Token headers are exempt.
-func CSRF() gin.HandlerFunc {
-	return func(c *gin.Context) {
-		if isSafeMethod(c.Request.Method) {
-			c.Next()
-			return
-		}
-		if !c.GetBool(AuthViaCookieKey) {
-			c.Next()
-			return
-		}
+func enforceCSRF(c *gin.Context) {
+	traceID := GetTraceID(c)
+	reject := func(msg string) {
+		c.JSON(http.StatusForbidden, dto.Err(traceID, dto.CodeForbidden, msg, nil))
+		c.Abort()
+	}
 
-		traceID := GetTraceID(c)
-		reject := func(msg string) {
-			c.JSON(http.StatusForbidden, dto.Err(traceID, dto.CodeForbidden, msg, nil))
-			c.Abort()
-		}
-
-		// 1) Fetch Metadata: reject cross-site and same-site (e.g. different port/subdomain) requests.
-		if sfs := strings.TrimSpace(c.GetHeader("Sec-Fetch-Site")); sfs != "" {
-			if !strings.EqualFold(sfs, "same-origin") && !strings.EqualFold(sfs, "none") {
+	// 1) Fetch Metadata: same-origin is browser-enforced (tolerates proxy
+	// scheme/port rewrites); same-site (e.g. :10443 or subdomain) and
+	// cross-site are rejected immediately.
+	sfs := strings.TrimSpace(c.GetHeader("Sec-Fetch-Site"))
+	browserSameOrigin := false
+	if sfs != "" {
+		if strings.EqualFold(sfs, "same-origin") {
+			if origin := strings.TrimSpace(c.GetHeader("Origin")); strings.EqualFold(origin, "null") {
 				reject("Cross-origin request rejected")
 				return
 			}
+			browserSameOrigin = true
+		} else if !strings.EqualFold(sfs, "none") {
+			reject("Cross-origin request rejected")
+			return
 		}
+	}
 
-		// 2) Origin / Referer strict same-origin check (scheme + host + port).
+	// 2) Fallback Origin / Referer strict same-origin check when the browser
+	// did not assert Sec-Fetch-Site: same-origin.
+	if !browserSameOrigin {
 		if origin := strings.TrimSpace(c.GetHeader("Origin")); origin != "" {
 			if !originMatchesRequest(origin, c.Request) {
 				reject("Cross-origin request rejected")
@@ -214,22 +240,48 @@ func CSRF() gin.HandlerFunc {
 				return
 			}
 		}
+	}
 
-		// 3) Require application/json when a Content-Type or body is present,
-		// blocking HTML form submissions (text/plain, form-urlencoded, multipart).
-		ct := strings.TrimSpace(c.GetHeader("Content-Type"))
-		hasBody := c.Request.ContentLength > 0 || len(c.Request.TransferEncoding) > 0 || c.Request.ContentLength == -1
-		if ct != "" {
-			mt, _, err := mime.ParseMediaType(ct)
-			if err != nil || !strings.EqualFold(mt, "application/json") {
-				reject("Content-Type must be application/json")
-				return
-			}
-		} else if hasBody {
+	// 3) Require application/json when a Content-Type or body is present,
+	// blocking HTML form submissions (text/plain, form-urlencoded, multipart).
+	ct := strings.TrimSpace(c.GetHeader("Content-Type"))
+	hasBody := c.Request.ContentLength > 0 || len(c.Request.TransferEncoding) > 0 || c.Request.ContentLength == -1
+	if ct != "" {
+		mt, _, err := mime.ParseMediaType(ct)
+		if err != nil || !strings.EqualFold(mt, "application/json") {
 			reject("Content-Type must be application/json")
 			return
 		}
+	} else if hasBody {
+		reject("Content-Type must be application/json")
+		return
+	}
 
-		c.Next()
+	c.Next()
+}
+
+// CSRF guards cookie-authenticated state-changing API endpoints against
+// cross-site and cross-origin (including cross-port/cross-subdomain) forgery.
+// Callers authenticating via Authorization: Bearer or Token headers are exempt.
+func CSRF() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if isSafeMethod(c.Request.Method) || !c.GetBool(AuthViaCookieKey) {
+			c.Next()
+			return
+		}
+		enforceCSRF(c)
+	}
+}
+
+// LoginCSRF guards POST /api/login against login-CSRF (cross-origin form posts
+// planting a session cookie in the victim's browser) while still allowing
+// non-browser JSON API callers.
+func LoginCSRF() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if isSafeMethod(c.Request.Method) {
+			c.Next()
+			return
+		}
+		enforceCSRF(c)
 	}
 }

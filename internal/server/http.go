@@ -253,7 +253,7 @@ func doHttpProxy(srv *RttyServer, c net.Conn) {
 
 	domain, port, proto := proxy.GetRequestHostInfo(req)
 	log.Debug().Msgf("http proxy incoming host=%s port=%s proto=%s uri=%s",
-		domain, port, proto, req.URL.String())
+		domain, port, proto, redactProxyURL(req.URL.String()))
 	// The device is named by the path (through nginx), by the first label of
 	// a per-device host, or not at all (access by IP).
 	devID := strings.TrimSpace(req.Header.Get(accessIDHeader))
@@ -362,23 +362,23 @@ func doHttpProxy(srv *RttyServer, c net.Conn) {
 	if devID != "" {
 		match := devID == ses.devid
 		log.Debug().Msgf(
-			"http proxy devid check: hostDevID=%s sessionDevid=%s match=%v hostDevFound=%v sid=%s group=%s",
-			devID, ses.devid, match, domain, sid, ses.group,
+			"http proxy devid check: hostDevID=%s sessionDevid=%s match=%v hostDevFound=%v group=%s",
+			devID, ses.devid, match, domain, ses.group,
 		)
 
 		// If you want, you can also log when mismatch happens
 		if !match {
 			log.Info().Msgf(
-				"http proxy devid mismatch: hostDevID=%s sessionDevid=%s sid=%s group=%s host=%s uri=%s",
-				devID, ses.devid, sid, ses.group, domain, req.URL.String(),
+				"http proxy devid mismatch: hostDevID=%s sessionDevid=%s group=%s host=%s uri=%s",
+				devID, ses.devid, ses.group, domain, redactProxyURL(req.URL.String()),
 			)
 			sendHTTPErrorResponse(c, "invalid")
 			return
 		}
 	} else {
 		log.Debug().Msgf(
-			"http proxy devid check skipped: no hostDevID (host=%s) sid=%s group=%s sessionDevid=%s",
-			domain, sid, ses.group, ses.devid,
+			"http proxy devid check skipped: no hostDevID (host=%s) group=%s sessionDevid=%s",
+			domain, ses.group, ses.devid,
 		)
 	}
 

@@ -2,13 +2,16 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"rttys/internal/store/memory"
 	"rttys/internal/store/sqlite"
 
 	"github.com/gorilla/websocket"
@@ -44,13 +47,27 @@ func TestRemoteSessionRevocation(t *testing.T) {
 	srv := &RttyServer{}
 	d1End, d1Plat := net.Pipe()
 	t.Cleanup(func() { d1End.Close(); d1Plat.Close() })
-	go func() { buf := make([]byte, 1024); for { if _, err := d1End.Read(buf); err != nil { return } } }()
+	go func() {
+		buf := make([]byte, 1024)
+		for {
+			if _, err := d1End.Read(buf); err != nil {
+				return
+			}
+		}
+	}()
 	dev1 := &Device{id: "dev-g1", conn: d1Plat, ctx: context.Background()}
 	srv.GetGroup("", true).devices.Store("dev-g1", dev1)
 
 	d2End, d2Plat := net.Pipe()
 	t.Cleanup(func() { d2End.Close(); d2Plat.Close() })
-	go func() { buf := make([]byte, 1024); for { if _, err := d2End.Read(buf); err != nil { return } } }()
+	go func() {
+		buf := make([]byte, 1024)
+		for {
+			if _, err := d2End.Read(buf); err != nil {
+				return
+			}
+		}
+	}()
 	dev2 := &Device{id: "dev-g2", conn: d2Plat, ctx: context.Background()}
 	srv.GetGroup("", true).devices.Store("dev-g2", dev2)
 
@@ -111,5 +128,70 @@ func TestRemoteSessionRevocation(t *testing.T) {
 	}
 	if _, still := httpProxyTickets.Load("tkt-admin-pending"); still {
 		t.Fatalf("RevokeUserSessions(1) left pending ticket behind")
+	}
+}
+
+func TestTerminalLoginVersusRevokeAndCloseNoRace(t *testing.T) {
+	discardLogFile()
+	setupAccessFixture(t)
+	srv := &RttyServer{}
+	dEnd, dPlat := net.Pipe()
+	t.Cleanup(func() { dEnd.Close(); dPlat.Close() })
+	go func() {
+		buf := make([]byte, 4096)
+		for {
+			if _, err := dEnd.Read(buf); err != nil {
+				return
+			}
+		}
+	}()
+	dev := &Device{id: "dev-g1", conn: dPlat, ctx: context.Background()}
+	srv.GetGroup("", true).devices.Store("dev-g1", dev)
+
+	const rounds = 500
+	for i := 0; i < rounds; i++ {
+		sid := fmt.Sprintf("%032d", i)
+		sc, cli := dialTestWS(t)
+		u := &User{conn: sc, sid: sid, dev: dev, userID: 2, loginSID: "sid-alice", pending: make(chan bool, 1)}
+		dev.pending.Store(sid, u)
+
+		var wg sync.WaitGroup
+		wg.Add(2)
+		start := make(chan struct{})
+		go func() { defer wg.Done(); <-start; handleLoginMsg(dev, append([]byte(sid), 0)) }()
+		go func() { defer wg.Done(); <-start; srv.RevokeUserSessions(2) }()
+		close(start)
+		wg.Wait()
+
+		if !u.closed.Load() {
+			t.Fatalf("round %d: terminal survived concurrent RevokeUserSessions", i)
+		}
+		if _, ghost := dev.users.LoadAndDelete(sid); ghost {
+			t.Fatalf("round %d: closed terminal left ghost in dev.users", i)
+		}
+		cli.Close()
+	}
+}
+
+func TestSessionStoreOnExpireRevokesProxy(t *testing.T) {
+	discardLogFile()
+	srv := &RttyServer{}
+	store := memory.NewSessionStore(20 * time.Millisecond)
+	store.SetOnExpire(srv.RevokeLoginSession)
+	store.Create("sid-exp-test", 2)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	httpProxySessions.Store("proxy-exp-test", &HttpProxySession{
+		ctx: ctx, cancel: cancel, devid: "dev-g1", userID: 2, loginSID: "sid-exp-test",
+	})
+	defer httpProxySessions.Delete("proxy-exp-test")
+
+	time.Sleep(40 * time.Millisecond)
+	if _, ok := store.Get("sid-exp-test"); ok {
+		t.Fatal("expired session still returned by Get")
+	}
+	if ctx.Err() == nil {
+		t.Fatal("proxy session not revoked when login session expired")
 	}
 }

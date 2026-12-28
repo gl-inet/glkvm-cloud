@@ -156,3 +156,71 @@ func TestCSRFMiddleware(t *testing.T) {
 		})
 	}
 }
+
+func TestSameOriginRequestThroughProxies(t *testing.T) {
+	for _, tc := range []struct {
+		name, origin, host string
+		tls                bool
+		h                  map[string]string
+		want               bool
+	}{
+		{"nginx 8443->443 with Sec-Fetch-Site same-origin", "https://www.example.com:8443", "www.example.com", false,
+			map[string]string{"X-Forwarded-Host": "www.example.com", "X-Forwarded-Proto": "https", "X-Forwarded-Port": "443", "Sec-Fetch-Site": "same-origin"}, true},
+		{"upstream TLS-terminating LB", "https://www.example.com", "www.example.com", false,
+			map[string]string{"X-Forwarded-Host": "www.example.com", "X-Forwarded-Proto": "http", "X-Forwarded-Port": "80", "Sec-Fetch-Site": "same-origin"}, true},
+		{"proxy missing X-Forwarded-Proto", "https://www.example.com", "www.example.com", false,
+			map[string]string{"Sec-Fetch-Site": "same-origin"}, true},
+		{"traefik ws proto wss without Sec-Fetch-Site", "https://www.example.com", "www.example.com", false,
+			map[string]string{"X-Forwarded-Host": "www.example.com", "X-Forwarded-Proto": "wss", "X-Forwarded-Port": "443"}, true},
+		{"same-site cross-port still rejected", "https://106.55.158.199:10443", "106.55.158.199", true,
+			map[string]string{"Sec-Fetch-Site": "same-site"}, false},
+		{"same-origin with null Origin still rejected", "null", "106.55.158.199", true,
+			map[string]string{"Sec-Fetch-Site": "same-origin"}, false},
+	} {
+		r := httptest.NewRequest(http.MethodGet, "/connect/x", nil)
+		r.Host = tc.host
+		if tc.tls {
+			r.TLS = &tls.ConnectionState{}
+		}
+		for k, v := range tc.h {
+			r.Header.Set(k, v)
+		}
+		r.Header.Set("Origin", tc.origin)
+		if got := SameOriginRequest(r); got != tc.want {
+			t.Errorf("%s: SameOriginRequest = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestSameOriginNavigation(t *testing.T) {
+	mk := func(host, sfs, referer string) *http.Request {
+		r := httptest.NewRequest(http.MethodGet, "/web/dev2/https/127.0.0.1:443/", nil)
+		r.Host = host
+		r.TLS = &tls.ConnectionState{}
+		if sfs != "" {
+			r.Header.Set("Sec-Fetch-Site", sfs)
+		}
+		if referer != "" {
+			r.Header.Set("Referer", referer)
+		}
+		return r
+	}
+	cases := []struct {
+		name string
+		req  *http.Request
+		want bool
+	}{
+		{"same-origin from platform", mk("106.55.158.199", "same-origin", ""), true},
+		{"direct address bar (none)", mk("106.55.158.199", "none", ""), true},
+		{"same-site from :10443 rejected", mk("106.55.158.199", "same-site", ""), false},
+		{"cross-site rejected", mk("106.55.158.199", "cross-site", ""), false},
+		{"fallback matching Referer", mk("106.55.158.199", "", "https://106.55.158.199/#/device"), true},
+		{"fallback :10443 Referer rejected", mk("106.55.158.199", "", "https://106.55.158.199:10443/"), false},
+		{"no headers (non-browser client)", mk("106.55.158.199", "", ""), true},
+	}
+	for _, tc := range cases {
+		if got := SameOriginNavigation(tc.req); got != tc.want {
+			t.Errorf("%s: SameOriginNavigation = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

@@ -755,27 +755,37 @@ func handleLoginMsg(dev *Device, data []byte) error {
 	sid := string(data[:32])
 	code := data[32]
 
-	if val, loaded := dev.pending.LoadAndDelete(sid); loaded {
+	if val, okPending := dev.pending.Load(sid); okPending {
 		user := val.(*User)
 
 		ok := code == 0
-		errCode := 0
-
 		if ok {
 			log.Debug().Msgf("login session '%s' for device '%s' success", sid, dev.id)
+			// Register in dev.users BEFORE removing from dev.pending so concurrent
+			// session revocation scanning pending->users never misses this terminal.
 			dev.users.Store(sid, user)
-		} else {
-			errCode = LoginErrorBusy
-			log.Error().Msgf("login session '%s' for device '%s' fail, due to device busy", sid, dev.id)
-		}
-
-		if errCode == 0 {
+			dev.pending.Delete(sid)
+			if user.closed.Load() {
+				if _, loaded := dev.users.LoadAndDelete(sid); loaded {
+					dev.WriteMsg(msgTypeLogout, sid, nil)
+				}
+				select {
+				case user.pending <- false:
+				default:
+				}
+				return nil
+			}
 			user.WriteMsg(websocket.TextMessage, []byte(fmt.Appendf(nil, `{"type":"login"}`)))
 		} else {
+			dev.pending.Delete(sid)
+			log.Error().Msgf("login session '%s' for device '%s' fail, due to device busy", sid, dev.id)
 			user.SendCloseMsg(LoginErrorBusy, "device busy")
 		}
 
-		user.pending <- ok
+		select {
+		case user.pending <- ok:
+		default:
+		}
 	}
 
 	return nil

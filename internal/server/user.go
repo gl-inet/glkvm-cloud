@@ -110,6 +110,18 @@ func handleUserConnection(srv *RttyServer, c *gin.Context) {
 
     defer user.Close()
 
+    // Re-check login session and device authorization after registering in
+    // dev.pending, closing the race window if the user logged out or lost
+    // access while hooks or WebSocket upgrade were in flight.
+    if user.loginSID != "" && sessionStore != nil {
+        if _, ok := sessionStore.Get(user.loginSID); !ok {
+            return
+        }
+    }
+    if user.userID > 0 && !canUserAccessDevice(c.Request.Context(), user.userID, dev.id) {
+        return
+    }
+
     if err := dev.WriteMsg(msgTypeLogin, sid, nil); err != nil {
         log.Error().Msgf("send login msg to device %s fail: %v", dev.id, err)
         return

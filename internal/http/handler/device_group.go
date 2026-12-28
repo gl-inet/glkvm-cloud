@@ -102,6 +102,9 @@ func (h *DeviceGroupHandler) Create(c *gin.Context) {
 			dto.Write(c, dto.Err(traceID, dto.CodeInternalError, "Internal error", map[string]any{"detail": err.Error()}))
 			return
 		}
+		if len(req.DeviceIDs) > 0 && h.reconcileAllSessions != nil {
+			h.reconcileAllSessions()
+		}
 	}
 
 	dto.Write(c, dto.Ok(traceID, dto.CreateDeviceGroupResp{ID: id}))
@@ -187,6 +190,9 @@ func (h *DeviceGroupHandler) AddDevices(c *gin.Context) {
 	if err := h.relationsRepo.AddDevicesToGroup(c.Request.Context(), id, req.DeviceIDs); err != nil {
 		dto.Write(c, dto.Err(traceID, dto.CodeInternalError, "Internal error", map[string]any{"detail": err.Error()}))
 		return
+	}
+	if h.reconcileAllSessions != nil {
+		h.reconcileAllSessions()
 	}
 
 	dto.Write(c, dto.Ok(traceID, struct{}{}))

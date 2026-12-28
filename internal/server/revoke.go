@@ -83,13 +83,15 @@ func (srv *RttyServer) revokeMatchingTerminals(match func(u *User, devid string)
 			if !ok {
 				return true
 			}
-			dev.users.Range(func(_, uv any) bool {
+			// Scan pending BEFORE users (reverse of handleLoginMsg's users.Store -> pending.Delete)
+			// so a terminal transitioning between the two maps is always observed.
+			dev.pending.Range(func(_, uv any) bool {
 				if u, ok := uv.(*User); ok && match(u, dev.id) {
 					u.Close()
 				}
 				return true
 			})
-			dev.pending.Range(func(_, uv any) bool {
+			dev.users.Range(func(_, uv any) bool {
 				if u, ok := uv.(*User); ok && match(u, dev.id) {
 					u.Close()
 				}

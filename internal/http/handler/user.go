@@ -203,13 +203,6 @@ func (h *UserHandler) UpdateUser(c *gin.Context) {
         return
     }
 
-    if h.relationsRepo != nil && req.UserGroupIDs != nil {
-        if err := h.relationsRepo.SetUserGroups(c.Request.Context(), id, *req.UserGroupIDs); err != nil {
-            dto.Write(c, dto.Err(traceID, dto.CodeInternalError, "Internal error", map[string]any{"detail": err.Error()}))
-            return
-        }
-    }
-
     passwordChanged := req.Password != nil && *req.Password != ""
     roleChanged := req.Role != nil && *req.Role != "" && *req.Role != string(target.Role)
     if passwordChanged || roleChanged {
@@ -219,8 +212,16 @@ func (h *UserHandler) UpdateUser(c *gin.Context) {
         if h.revokeUserSessions != nil {
             h.revokeUserSessions(id)
         }
-    } else if req.UserGroupIDs != nil && h.reconcileUserSessions != nil {
-        h.reconcileUserSessions(id)
+    }
+
+    if h.relationsRepo != nil && req.UserGroupIDs != nil {
+        if err := h.relationsRepo.SetUserGroups(c.Request.Context(), id, *req.UserGroupIDs); err != nil {
+            dto.Write(c, dto.Err(traceID, dto.CodeInternalError, "Internal error", map[string]any{"detail": err.Error()}))
+            return
+        }
+        if !passwordChanged && !roleChanged && h.reconcileUserSessions != nil {
+            h.reconcileUserSessions(id)
+        }
     }
 
     dto.Write(c, dto.Ok(traceID, struct{}{}))

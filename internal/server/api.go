@@ -117,6 +117,9 @@ func InitAppContainer(r *gin.Engine, disconnectDevice func(devid string), revoke
 	permSvc := permission.NewService(permRepo)
 
 	sessionStore = memory.NewSessionStore(cfg.AuthSessionTTL)
+	if revoker.RevokeLoginSession != nil {
+		sessionStore.SetOnExpire(revoker.RevokeLoginSession)
+	}
 
 	httpx.RegisterAPIRoutes(r, httpx.Deps{
 		UserSvc:           userSvc,
@@ -262,6 +265,10 @@ func (srv *RttyServer) ListenAPI() error {
 	})
 
 	authorized.Any("/web/:devid/:proto/:addr/*path", func(c *gin.Context) {
+		if !middleware.SameOriginNavigation(c.Request) {
+			forbidDeviceAccess(c)
+			return
+		}
 		if !canAccessDevice(c, c.Param("devid")) {
 			forbidDeviceAccess(c)
 			return
