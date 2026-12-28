@@ -10,48 +10,38 @@
 import { ref } from 'vue'
 import { defineStore } from 'pinia'
 import { LocalStorageKeys, useLocalStorage } from '@/hooks/useLocalStorage'
-import { reqLogin, reqLogout, reqUserInfo} from '@/api/user'
+import { reqLogin, reqLogout, reqUserInfo } from '@/api/user'
 import router from '@/router'
 import { UserInfo, type LoginParams } from '@/models/user'
 import { useAppStore } from './app'
-import { getCookieToken, removeCookieToken, setCookieToken } from '@/utils/auth'
 
 export const useUserStore = defineStore('user', () => {
     // 用户信息
     const userInfo = ref<UserInfo>(null)
-    // token
-    const token = ref(getCookieToken())
+    // 是否已完成至少一次登录态探测（由服务端 HttpOnly sid Cookie 决定）
+    const authChecked = ref(false)
 
-    /** 设置token */
-    const setToken = (newToken: string) => {
-        token.value = newToken
-        setCookieToken(newToken)
-    }
-
-    /** 清除token */
-    const clearToken = () => {
-        token.value = ''
-        removeCookieToken()
+    /** 仅清除本地内存会话态，不跳转 */
+    const clearSessionState = () => {
+        userInfo.value = null
+        authChecked.value = true
     }
 
     /** 获取用户信息 */
     const fetchUserInfo = async () => {
-        if (!token.value) {
-            userInfo.value = null
-            return
-        }
         try {
             const res = await reqUserInfo()
             userInfo.value = res.data
+            authChecked.value = true
         } catch (error) {
-            clearToken()
+            userInfo.value = null
+            authChecked.value = true
             throw error
         }
     }
 
     /** 登录 */
     const login = async (credentials: LoginParams) => {
-        // 准备登录参数 (Prepare login parameters)
         const params: LoginParams = {
             username: credentials.username,
             password: credentials.password,
@@ -66,24 +56,25 @@ export const useUserStore = defineStore('user', () => {
         if (data.data?.twoFactorRequired && !data.data?.token) {
             return { twoFactorRequired: true }
         }
-        setToken(data.data.token)
+        // 服务端已在 /api/login 响应中写入 HttpOnly sid Cookie，这里直接拉取用户信息
         await fetchUserInfo()
         return { twoFactorRequired: false }
     }
 
     /** 合并登出方法，不可导出使用 */
     const logout = () => {
-        // 清除token
-        clearToken()
-        
+        clearSessionState()
+
         // 清除侧边栏状态
         useAppStore().resetManualSetting()
         useLocalStorage(LocalStorageKeys.SIDEBAR_MANUAL_CONTROL_KEY).removeValue()
 
         // 登出
-        router.push({ path: '/login' })
+        if (router.currentRoute.value.path !== '/login') {
+            router.push({ path: '/login' })
+        }
     }
-  
+
     /** 自动登出 */
     const autoLogout = () => {
         logout()
@@ -96,16 +87,14 @@ export const useUserStore = defineStore('user', () => {
             logout()
         } catch (error) {
             console.log(error)
-            // 即使退出请求失败也继续本地退出 (Continue local logout even if logout request fails)
             logout()
         }
     }
 
     return {
         userInfo,
-        token,
-        setToken,
-        clearToken,
+        authChecked,
+        clearSessionState,
         fetchUserInfo,
         login,
         autoLogout,

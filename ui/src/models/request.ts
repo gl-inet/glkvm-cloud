@@ -8,6 +8,7 @@
  */
 export enum RequestErrorCodeEnum {
   SUCCESS = 'OK',
+  AUTH_REQUIRED = 'AUTH_REQUIRED',
   AUTH_EXPIRED = 'AUTH_EXPIRED'
 }
 
@@ -16,6 +17,5 @@ export const RequestErrorCodeMap = new Map([
 ])
 
 export const NotNeedHandledRequestErrorCodeList = [
-    
+    RequestErrorCodeEnum.AUTH_REQUIRED,
 ]
-

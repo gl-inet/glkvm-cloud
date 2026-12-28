@@ -4,28 +4,19 @@
  * @LastEditors: LPY
  * @LastEditTime: 2026-01-29 11:00:55
  * @FilePath: \glkvm-cloud\ui\src\utils\auth.ts
- * @Description: 权限模块方法
+ * @Description: 权限模块方法 (sid cookie is HttpOnly and managed by the server)
  */
-import Cookies from 'js-cookie'
 
-const TokenKey = 'sid'
-
-// 获取token
+// Kept as no-ops for backwards compatibility; the browser carries the HttpOnly
+// sid cookie automatically on same-origin requests.
 export function getCookieToken () {
-    return Cookies.get(TokenKey)
+    return ''
 }
 
-// 设置token
-export function setCookieToken (token: string) {
-    Cookies.set(TokenKey, token, {
-        // expires: expiresDate,
-        // secure: ENVIRONMENT === 'production', // 生产环境启用
-        // sameSite: 'strict',
-        // httpOnly: true, // 注意：客户端JS无法设置HttpOnly，这需要后端设置
-    })
+export function setCookieToken (_token: string) {
+    // Managed by server Set-Cookie (HttpOnly; SameSite=Lax)
 }
 
-// 移除token
 export function removeCookieToken () {
-    Cookies.remove(TokenKey)
+    // Cleared by server on POST /api/logout
 }

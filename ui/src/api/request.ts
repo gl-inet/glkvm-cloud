@@ -23,6 +23,10 @@ export const httpService = new HttpService(
             useUserStore().autoLogout()
             return Promise.reject(response.data)
         }
+        if (code === RequestErrorCodeEnum.AUTH_REQUIRED) {
+            useUserStore().clearSessionState()
+            return Promise.reject(response.data)
+        }
 
         if (code !== RequestErrorCodeEnum.SUCCESS) {
             if (!NotNeedHandledRequestErrorCodeList.includes(code)) {

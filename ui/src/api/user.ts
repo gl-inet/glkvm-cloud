@@ -23,6 +23,7 @@ export function reqLogin (data: LoginParams) {
 export function reqLogout () {
     return request<void>({
         url: '/api/logout',
+        method: 'POST',
     })
 }
 

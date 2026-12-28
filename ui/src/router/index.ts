@@ -172,31 +172,33 @@ const router = createRouter({
 
 /** 路由前置守卫 */
 router.beforeEach(async (to) => {
-    const isAuthenticated = useUserStore().token
-  
+    const userStore = useUserStore()
+
     if (whiteList.includes(to.path)) {
-        // 白名单页面直接跳转，如果是跳转到login页，则判断是否已登录，已登录则跳到首页
-        if (to.path === '/login' && isAuthenticated) {
-            return { path: '/' }
-        } else {
-            return true
-        }
-    } else {
-        // 判断是否登录
-        if (!isAuthenticated) {
-            return {
-                path: '/login',
-                query: { redirect: to.fullPath },
+        // 白名单页面直接跳转；若是登录页，探测服务端 HttpOnly 会话，已登录则跳首页
+        if (to.path === '/login') {
+            if (userStore.userInfo) {
+                return { path: '/' }
+            }
+            if (!userStore.authChecked) {
+                try {
+                    await userStore.fetchUserInfo()
+                    if (userStore.userInfo) {
+                        return { path: '/' }
+                    }
+                } catch {
+                    // 未登录，留在登录页
+                }
             }
         }
-
-        // 已登录且token存在，获取用户信息
-        if (isAuthenticated && !useUserStore().userInfo) {
+        return true
+    } else {
+        // 尚无内存用户信息时，向服务端 /api/me 校验 HttpOnly sid 会话
+        if (!userStore.userInfo) {
             try {
-                await useUserStore().fetchUserInfo()
-            } catch (error) {
-                // 获取用户信息失败，清除token并跳转到登录页
-                useUserStore().autoLogout()
+                await userStore.fetchUserInfo()
+            } catch {
+                userStore.clearSessionState()
                 return {
                     path: '/login',
                     query: { redirect: to.fullPath },
