@@ -90,7 +90,7 @@ export const useUserStore = defineStore('user', () => {
             // Keep current page when server logout fails because the HttpOnly
             // sid cookie cannot be cleared client-side.
             console.log(error)
-            if (!error?.response && !error?.code) {
+            if (error?.isAxiosError && error.response?.status !== 403 && !error.response?.data?.message) {
                 message.error('Logout failed')
             }
         }
