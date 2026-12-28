@@ -129,6 +129,18 @@ func requestOrigin(r *http.Request) (string, string, bool) {
 	return normalizeOrigin(scheme, host)
 }
 
+func bareHostname(hostPort string) string {
+	h, _, err := net.SplitHostPort(hostPort)
+	if err != nil {
+		h = strings.Trim(hostPort, "[]")
+	}
+	return strings.ToLower(strings.TrimSuffix(strings.TrimSpace(h), "."))
+}
+
+func isIPHostname(hostPort string) bool {
+	return net.ParseIP(bareHostname(hostPort)) != nil
+}
+
 func originMatchesRequest(rawURL string, r *http.Request) bool {
 	rawURL = strings.TrimSpace(rawURL)
 	if rawURL == "" || strings.EqualFold(rawURL, "null") {
@@ -146,7 +158,18 @@ func originMatchesRequest(rawURL string, r *http.Request) bool {
 	if !ok {
 		return false
 	}
-	return gotScheme == wantScheme && gotHost == wantHost
+	if gotScheme == wantScheme && gotHost == wantHost {
+		return true
+	}
+	// Behind a reverse proxy (plain HTTP into rttys) on a domain name, an
+	// upstream TLS-terminating LB or port mapping (e.g. 8443 -> 443) can make
+	// forwarded scheme/port differ from the browser's Origin, and Chromium
+	// omits Sec-Fetch-Site on WebSocket handshakes. Match exact domain hostname
+	// only (never subdomains, never IP hosts where :10443 shares the IP).
+	if r != nil && r.TLS == nil && !isIPHostname(wantHost) {
+		return bareHostname(gotHost) == bareHostname(wantHost)
+	}
+	return false
 }
 
 // SameOriginRequest reports whether r originates from the platform's own

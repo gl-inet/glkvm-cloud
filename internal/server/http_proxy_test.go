@@ -382,7 +382,6 @@ func TestHttpProxyValidAddrRejectsOutOfRangePorts(t *testing.T) {
 	}
 }
 
-
 func TestProxyTicketOneTimeAndOwnerCheck(t *testing.T) {
 	discardLogFile()
 

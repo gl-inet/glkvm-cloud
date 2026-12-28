@@ -195,3 +195,61 @@ func TestSessionStoreOnExpireRevokesProxy(t *testing.T) {
 		t.Fatal("proxy session not revoked when login session expired")
 	}
 }
+
+func TestRevokedWhilePendingUnblocksAndLogsOutLateReply(t *testing.T) {
+	discardLogFile()
+	setupAccessFixture(t)
+	srv := &RttyServer{}
+	dEnd, dPlat := net.Pipe()
+	t.Cleanup(func() { dEnd.Close(); dPlat.Close() })
+
+	logoutSeen := make(chan struct{}, 1)
+	go func() {
+		buf := make([]byte, 4096)
+		for {
+			n, err := dEnd.Read(buf)
+			if err != nil {
+				return
+			}
+			if n > 0 && buf[0] == msgTypeLogout {
+				select {
+				case logoutSeen <- struct{}{}:
+				default:
+				}
+			}
+		}
+	}()
+
+	dev := &Device{id: "dev-g1", conn: dPlat, ctx: context.Background()}
+	srv.GetGroup("", true).devices.Store("dev-g1", dev)
+
+	sid := strings.Repeat("b", 32)
+	sc, _ := dialTestWS(t)
+	u := &User{conn: sc, sid: sid, dev: dev, userID: 2, loginSID: "sid-alice", pending: make(chan bool, 1)}
+	dev.pending.Store(sid, u)
+
+	done := make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		waitForLogin(u, dev, ctx, sid)
+		close(done)
+	}()
+
+	time.Sleep(20 * time.Millisecond)
+	srv.RevokeUserSessions(2)
+
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("waitForLogin did not exit promptly after revocation")
+	}
+
+	// Device replies with login success after revocation -> must send msgTypeLogout
+	_ = handleLoginMsg(dev, append([]byte(sid), 0))
+	select {
+	case <-logoutSeen:
+	case <-time.After(time.Second):
+		t.Fatal("late login reply for revoked terminal did not trigger msgTypeLogout")
+	}
+}

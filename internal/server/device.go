@@ -786,6 +786,10 @@ func handleLoginMsg(dev *Device, data []byte) error {
 		case user.pending <- ok:
 		default:
 		}
+	} else if code == 0 {
+		// The user session was revoked or closed before the device replied:
+		// immediately log out the orphaned shell on the device.
+		_ = dev.WriteMsg(msgTypeLogout, sid, nil)
 	}
 
 	return nil

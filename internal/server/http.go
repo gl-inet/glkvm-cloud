@@ -1,4 +1,4 @@
-﻿/*
+/*
  * MIT License
  *
  * Copyright (c) 2019 Jianhui Zhao <zhaojh329@gmail.com>
@@ -556,6 +556,27 @@ func httpProxyRedirect(srv *RttyServer, c *gin.Context, group string) {
 		devid:     devid,
 		expiresAt: time.Now().Add(httpProxyTicketTTL),
 	})
+
+	// Re-check login session and device authorization after storing the proxy
+	// session, closing the window if access was revoked during a slow hook.
+	revoked := false
+	if loginSID != "" && sessionStore != nil {
+		if _, ok := sessionStore.Get(loginSID); !ok {
+			revoked = true
+		}
+	}
+	if !revoked && userID > 0 && !canUserAccessDevice(c.Request.Context(), userID, devid) {
+		revoked = true
+	}
+	if revoked {
+		httpProxyTickets.Delete(ticket)
+		if _, loaded := httpProxySessions.LoadAndDelete(proxySID); loaded {
+			endWebSessionLog(ses)
+			ses.cancel()
+		}
+		forbidDeviceAccess(c)
+		return
+	}
 
 	log.Debug().Msgf("new httpProxySession created for device %q", devid)
 
