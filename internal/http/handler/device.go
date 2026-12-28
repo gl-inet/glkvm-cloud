@@ -25,7 +25,8 @@ type DeviceHandler struct {
 	accessRepo    *sqlite.AccessRepo
 	devLogSvc     *devicelog.Service
 	// disconnect drops a device's live connection and its sessions.
-	disconnect func(devid string)
+	disconnect           func(devid string)
+	reconcileAllSessions func()
 }
 
 func NewDeviceHandler(
@@ -35,14 +36,16 @@ func NewDeviceHandler(
 	accessRepo *sqlite.AccessRepo,
 	devLogSvc *devicelog.Service,
 	disconnect func(devid string),
+	reconcileAllSessions func(),
 ) *DeviceHandler {
 	return &DeviceHandler{
-		devSvc:        devSvc,
-		groupRepo:     groupRepo,
-		relationsRepo: relationsRepo,
-		accessRepo:    accessRepo,
-		devLogSvc:     devLogSvc,
-		disconnect:    disconnect,
+		devSvc:               devSvc,
+		groupRepo:            groupRepo,
+		relationsRepo:        relationsRepo,
+		accessRepo:           accessRepo,
+		devLogSvc:            devLogSvc,
+		disconnect:           disconnect,
+		reconcileAllSessions: reconcileAllSessions,
 	}
 }
 
@@ -295,5 +298,8 @@ func (h *DeviceHandler) MoveToDeviceGroup(c *gin.Context) {
 		return
 	}
 
+	if h.reconcileAllSessions != nil {
+		h.reconcileAllSessions()
+	}
 	dto.Write(c, dto.Ok(traceID, dto.MoveDevicesToGroupResp{}))
 }

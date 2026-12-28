@@ -16,6 +16,7 @@ import (
     "os"
     "rttys/internal/domain/identity"
     "rttys/internal/domain/user"
+    "rttys/internal/http/middleware"
     "rttys/internal/pkg/randtoken"
     "rttys/xconfig"
     "strings"
@@ -280,7 +281,7 @@ func oidcCallbackHandler(cfg *xconfig.Config, userSvc *user.Service) gin.Handler
             Msg("OIDC user login completed")
         sessionStore.Create(sid, oidcUser.ID)
 
-        c.SetCookie("sid", sid, 0, "/", "", cfg.SslCert != "", false)
+        middleware.SetSessionCookie(c, sid)
 
         // Clean up OAuth session
         session.Options.MaxAge = -1

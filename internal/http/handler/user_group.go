@@ -11,11 +11,12 @@ import (
 )
 
 type UserGroupHandler struct {
-    groupRepo *sqlite.GroupRepo
+    groupRepo            *sqlite.GroupRepo
+    reconcileAllSessions func()
 }
 
-func NewUserGroupHandler(groupRepo *sqlite.GroupRepo) *UserGroupHandler {
-    return &UserGroupHandler{groupRepo: groupRepo}
+func NewUserGroupHandler(groupRepo *sqlite.GroupRepo, reconcileAllSessions func()) *UserGroupHandler {
+    return &UserGroupHandler{groupRepo: groupRepo, reconcileAllSessions: reconcileAllSessions}
 }
 
 // GET /api/user-groups
@@ -128,6 +129,9 @@ func (h *UserGroupHandler) Delete(c *gin.Context) {
     if err := h.groupRepo.DeleteUserGroup(c.Request.Context(), id); err != nil {
         dto.Write(c, dto.Err(traceID, dto.CodeInternalError, "Internal error", nil))
         return
+    }
+    if h.reconcileAllSessions != nil {
+        h.reconcileAllSessions()
     }
     dto.Write(c, dto.Ok(traceID, dto.DeleteUserGroupResp{}))
 }

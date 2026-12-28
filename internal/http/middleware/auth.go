@@ -38,18 +38,22 @@ func Auth(sessionStore *memory.SessionStore, userSvc *user.Service, permSvc *per
 
         // 1) Prefer Bearer token
         token := parseBearer(c.GetHeader("Authorization"))
+        usedCookie := false
 
-        // 2) Fallback to cookie sid
+        // 2) Fallback to Token header (compat with API docs)
+        if token == "" {
+            token = strings.TrimSpace(c.GetHeader("Token"))
+        }
+
+        // 3) Fallback to cookie sid
         if token == "" {
             sid, err := c.Cookie("sid")
             if err == nil {
                 token = strings.TrimSpace(sid)
+                if token != "" {
+                    usedCookie = true
+                }
             }
-        }
-
-        // 3) Fallback to Token header (compat with API docs)
-        if token == "" {
-            token = strings.TrimSpace(c.GetHeader("Token"))
         }
 
         if token == "" {
@@ -88,6 +92,7 @@ func Auth(sessionStore *memory.SessionStore, userSvc *user.Service, permSvc *per
             authProvider = "local"
         }
 
+        c.Set(AuthViaCookieKey, usedCookie)
         c.Set(PrincipalKey, Principal{
             UserID:         u.ID,
             Username:       u.Username,

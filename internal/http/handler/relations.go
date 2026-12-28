@@ -10,10 +10,18 @@ import (
     "github.com/gin-gonic/gin"
 )
 
-type RelationsHandler struct{ repo *sqlite.RelationsRepo }
+type RelationsHandler struct {
+    repo                  *sqlite.RelationsRepo
+    reconcileUserSessions func(userID int64)
+    reconcileAllSessions  func()
+}
 
-func NewRelationsHandler(repo *sqlite.RelationsRepo) *RelationsHandler {
-    return &RelationsHandler{repo: repo}
+func NewRelationsHandler(repo *sqlite.RelationsRepo, reconcileUserSessions func(userID int64), reconcileAllSessions func()) *RelationsHandler {
+    return &RelationsHandler{
+        repo:                  repo,
+        reconcileUserSessions: reconcileUserSessions,
+        reconcileAllSessions:  reconcileAllSessions,
+    }
 }
 
 func (h *RelationsHandler) SetUserGroups(c *gin.Context) {
@@ -37,6 +45,9 @@ func (h *RelationsHandler) SetUserGroups(c *gin.Context) {
         return
     }
 
+    if h.reconcileUserSessions != nil {
+        h.reconcileUserSessions(userID)
+    }
     dto.Write(c, dto.Ok(traceID, dto.SetUserGroupsResp{UserID: userID, GroupIDs: req.GroupIDs}))
 }
 
@@ -61,6 +72,9 @@ func (h *RelationsHandler) SetUserGroupDeviceGroups(c *gin.Context) {
         return
     }
 
+    if h.reconcileAllSessions != nil {
+        h.reconcileAllSessions()
+    }
     dto.Write(c, dto.Ok(traceID, dto.SetUserGroupDeviceGroupsResp{UserGroupID: ugID, DeviceGroupIDs: req.DeviceGroupIDs}))
 }
 
@@ -85,5 +99,8 @@ func (h *RelationsHandler) SetDeviceGroupDevices(c *gin.Context) {
         return
     }
 
+    if h.reconcileAllSessions != nil {
+        h.reconcileAllSessions()
+    }
     dto.Write(c, dto.Ok(traceID, dto.SetDeviceGroupDevicesResp{DeviceGroupID: dgID, DeviceIDs: req.DeviceIDs}))
 }

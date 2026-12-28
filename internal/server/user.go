@@ -27,11 +27,11 @@ package server
 import (
     "context"
     "encoding/binary"
-    "net/http"
     "sync"
     "sync/atomic"
     "time"
 
+    "rttys/internal/http/middleware"
     "rttys/internal/store/sqlite"
     "rttys/utils"
 
@@ -42,12 +42,14 @@ import (
 )
 
 type User struct {
-    conn    *websocket.Conn
-    sid     string
-    dev     *Device
-    pending chan bool
-    close   sync.Once
-    closed  atomic.Bool
+    conn     *websocket.Conn
+    sid      string
+    dev      *Device
+    pending  chan bool
+    close    sync.Once
+    closed   atomic.Bool
+    userID   int64
+    loginSID string
 }
 
 type UserMsg struct {
@@ -66,7 +68,7 @@ const (
 )
 
 var upgrader = websocket.Upgrader{
-    CheckOrigin: func(r *http.Request) bool { return true },
+    CheckOrigin: middleware.SameOriginRequest,
 }
 
 func handleUserConnection(srv *RttyServer, c *gin.Context) {
@@ -85,7 +87,11 @@ func handleUserConnection(srv *RttyServer, c *gin.Context) {
         return
     }
 
-    user := &User{conn: conn}
+    user := &User{
+        conn:     conn,
+        userID:   userIDFromCtx(c),
+        loginSID: loginSIDFromCtx(c),
+    }
 
     dev := srv.GetDevice(c.Query("group"), devid)
     if dev == nil {

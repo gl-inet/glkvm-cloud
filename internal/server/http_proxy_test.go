@@ -20,13 +20,31 @@ import (
 )
 
 const testProxySID = "0123456789abcdef0123456789abcdef"
+const testProxyTicket = "fedcba9876543210fedcba9876543210"
 
-// enterProxy sends the request that opens session sid on the HTTP proxy port
+// seedProxyTicket registers a backing session and one-time ticket for tests.
+func seedProxyTicket(t *testing.T, ticket, proxySID, devid, loginSID string) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	httpProxySessions.Store(proxySID, &HttpProxySession{
+		ctx: ctx, cancel: cancel, devid: devid, destaddr: "127.0.0.1:80", loginSID: loginSID,
+	})
+	httpProxyTickets.Store(ticket, &httpProxyTicket{
+		proxySID: proxySID, loginSID: loginSID, devid: devid, expiresAt: time.Now().Add(httpProxyTicketTTL),
+	})
+	t.Cleanup(func() {
+		httpProxyTickets.Delete(ticket)
+		httpProxySessions.Delete(proxySID)
+	})
+}
+
+// enterProxy sends the request that opens session ticket on the HTTP proxy port
 // and returns the proxy's reply.
-func enterProxy(t *testing.T, server, client net.Conn, sid, header string) *http.Response {
+func enterProxy(t *testing.T, server, client net.Conn, ticket, header string) *http.Response {
 	t.Helper()
 	go doHttpProxy(nil, server)
-	req := "GET /?rttysid=" + sid + " HTTP/1.1\r\nHost: 106.55.158.199:10443\r\n" + header + "\r\n"
+	req := "GET /?rttysid=" + ticket + " HTTP/1.1\r\nHost: 106.55.158.199:10443\r\n" + header + "\r\n"
 	if _, err := client.Write([]byte(req)); err != nil {
 		t.Fatal(err)
 	}
@@ -60,9 +78,10 @@ func TestProxyMarksCloudSession(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			seedProxyTicket(t, testProxyTicket, testProxySID, "zh71fb1", "login-sid-1")
 			server, client := tc.conns()
 			defer client.Close()
-			resp := enterProxy(t, server, client, testProxySID, tc.header)
+			resp := enterProxy(t, server, client, testProxyTicket, tc.header+"Cookie: sid=login-sid-1\r\n")
 
 			if resp.StatusCode != http.StatusFound || resp.Header.Get("Location") != "/" {
 				t.Fatalf("reply = %d to %q, want 302 to /", resp.StatusCode, resp.Header.Get("Location"))
@@ -71,8 +90,8 @@ func TestProxyMarksCloudSession(t *testing.T) {
 			for _, c := range resp.Cookies() {
 				got[c.Name] = c
 			}
-			if sid := got["rtty-http-sid"]; sid == nil || sid.Value != testProxySID || !sid.HttpOnly {
-				t.Errorf("rtty-http-sid = %+v", sid)
+			if sid := got["rtty-http-sid"]; sid == nil || sid.Value != testProxySID || !sid.HttpOnly || sid.SameSite != http.SameSiteLaxMode || sid.Secure != tc.secure {
+				t.Errorf("rtty-http-sid = %+v (want HttpOnly, SameSite=Lax, Secure=%v)", sid, tc.secure)
 			}
 			flag := got[cloudSessionCookie]
 			if flag == nil || flag.Value != "selfhost" || flag.HttpOnly || flag.Path != "/" {
@@ -239,9 +258,10 @@ func TestProxyRefusesAnotherDevicesSession(t *testing.T) {
 }
 
 func TestProxyPathAccessCookies(t *testing.T) {
+	seedProxyTicket(t, testProxyTicket, testProxySID, "zh71fb1", "login-sid-path")
 	server, client := net.Pipe()
 	defer client.Close()
-	resp := enterProxy(t, server, client, testProxySID, "X-Forwarded-Proto: https\r\nX-KVM-Access-ID: zh71fb1\r\n")
+	resp := enterProxy(t, server, client, testProxyTicket, "X-Forwarded-Proto: https\r\nX-KVM-Access-ID: zh71fb1\r\nCookie: sid=login-sid-path\r\n")
 	if resp.StatusCode != http.StatusFound || resp.Header.Get("Location") != "/access/zh71fb1/" {
 		t.Fatalf("reply = %d to %q, want 302 to /access/zh71fb1/", resp.StatusCode, resp.Header.Get("Location"))
 	}
@@ -335,7 +355,9 @@ func TestProxyRedirectStyle(t *testing.T) {
 			if err != nil || w.Code != http.StatusFound {
 				t.Fatalf("reply %d to %q", w.Code, w.Header().Get("Location"))
 			}
-			httpProxySessions.Delete(loc.Query().Get("rttysid"))
+			if tktRaw, ok := httpProxyTickets.LoadAndDelete(loc.Query().Get("rttysid")); ok {
+				httpProxySessions.Delete(tktRaw.(*httpProxyTicket).proxySID)
+			}
 			if isPath := loc.Host == "app.example.com" && loc.Path == "/access/zh71fb1/"; isPath != tc.wantPath {
 				t.Errorf("redirect to %s, want path access: %v", loc, tc.wantPath)
 			}
@@ -357,5 +379,119 @@ func TestHttpProxyValidAddrRejectsOutOfRangePorts(t *testing.T) {
 		if _, _, err := httpProxyVaildAddr(addr); err == nil {
 			t.Errorf("httpProxyVaildAddr(%q) accepted an invalid port", addr)
 		}
+	}
+}
+
+
+func TestProxyTicketOneTimeAndOwnerCheck(t *testing.T) {
+	discardLogFile()
+
+	// 1) Unknown / forged ticket rejected
+	s, c := net.Pipe()
+	resp := enterProxy(t, s, c, "unknown1234567890", "Cookie: sid=login-sid-1\r\n")
+	c.Close()
+	if resp.StatusCode == http.StatusFound || len(resp.Cookies()) != 0 {
+		t.Fatalf("unknown ticket accepted: status=%d cookies=%v", resp.StatusCode, resp.Cookies())
+	}
+
+	// 2) Shared host (IP mode): mismatched sid cookie rejected
+	seedProxyTicket(t, "ticketalice11111", "proxysidalice111", "zh71fb1", "sid-alice")
+	s, c = net.Pipe()
+	resp = enterProxy(t, s, c, "ticketalice11111", "Cookie: sid=sid-admin\r\n")
+	c.Close()
+	if resp.StatusCode == http.StatusFound || len(resp.Cookies()) != 0 {
+		t.Fatalf("mismatched owner sid accepted: status=%d cookies=%v", resp.StatusCode, resp.Cookies())
+	}
+
+	// 3) Shared host (IP mode): missing sid cookie rejected
+	seedProxyTicket(t, "ticketalice22222", "proxysidalice222", "zh71fb1", "sid-alice")
+	s, c = net.Pipe()
+	resp = enterProxy(t, s, c, "ticketalice22222", "")
+	c.Close()
+	if resp.StatusCode == http.StatusFound || len(resp.Cookies()) != 0 {
+		t.Fatalf("missing owner sid accepted: status=%d cookies=%v", resp.StatusCode, resp.Cookies())
+	}
+
+	// 4) Valid redemption works ONCE and second replay fails
+	seedProxyTicket(t, "ticketonce333333", "proxysidonce3333", "zh71fb1", "sid-alice")
+	s, c = net.Pipe()
+	resp = enterProxy(t, s, c, "ticketonce333333", "Cookie: sid=sid-alice\r\n")
+	c.Close()
+	if resp.StatusCode != http.StatusFound {
+		t.Fatalf("first valid redemption failed: status=%d", resp.StatusCode)
+	}
+	s2, c2 := net.Pipe()
+	resp2 := enterProxy(t, s2, c2, "ticketonce333333", "Cookie: sid=sid-alice\r\n")
+	c2.Close()
+	if resp2.StatusCode == http.StatusFound || len(resp2.Cookies()) != 0 {
+		t.Fatalf("replayed ticket accepted: status=%d cookies=%v", resp2.StatusCode, resp2.Cookies())
+	}
+
+	// 5) Expired ticket rejected
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	httpProxySessions.Store("proxysidexp44444", &HttpProxySession{ctx: ctx, cancel: cancel, devid: "zh71fb1", loginSID: "sid-alice"})
+	httpProxyTickets.Store("ticketexp4444444", &httpProxyTicket{
+		proxySID: "proxysidexp44444", loginSID: "sid-alice", devid: "zh71fb1", expiresAt: time.Now().Add(-time.Second),
+	})
+	defer httpProxySessions.Delete("proxysidexp44444")
+	s, c = net.Pipe()
+	resp = enterProxy(t, s, c, "ticketexp4444444", "Cookie: sid=sid-alice\r\n")
+	c.Close()
+	if resp.StatusCode == http.StatusFound || len(resp.Cookies()) != 0 {
+		t.Fatalf("expired ticket accepted: status=%d cookies=%v", resp.StatusCode, resp.Cookies())
+	}
+}
+
+func TestProxyRestrictsKVMTargetAddr(t *testing.T) {
+	discardLogFile()
+	gin.SetMode(gin.TestMode)
+
+	srv := &RttyServer{cfg: xconfig.Config{AddrHttpProxy: ":10443"}}
+	kvmDev := &Device{ctx: context.Background(), id: "kvm01", clientInfo: []byte(`{"client":"rtty-go","model":"rm10"}`)}
+	srv.GetGroup("", true).devices.Store("kvm01", kvmDev)
+	hostDev := &Device{ctx: context.Background(), id: "router01", clientInfo: []byte(`{"client":"rtty-go","os":"linux"}`)}
+	srv.GetGroup("", true).devices.Store("router01", hostDev)
+
+	callRedir := func(devid, proto, addr string) int {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodGet, "/web/"+devid+"/"+proto+"/"+addr+"/", nil)
+		c.Request.Host = "106.55.158.199"
+		c.Params = gin.Params{
+			{Key: "devid", Value: devid},
+			{Key: "proto", Value: proto},
+			{Key: "addr", Value: addr},
+			{Key: "path", Value: "/"},
+		}
+		httpProxyRedirect(srv, c, "")
+		if loc, err := url.Parse(w.Header().Get("Location")); err == nil && loc.Query().Get("rttysid") != "" {
+			if raw, ok := httpProxyTickets.LoadAndDelete(loc.Query().Get("rttysid")); ok {
+				httpProxySessions.Delete(raw.(*httpProxyTicket).proxySID)
+			}
+		}
+		return w.Code
+	}
+
+	if code := callRedir("kvm01", "https", "127.0.0.1:443"); code != http.StatusFound {
+		t.Errorf("KVM 127.0.0.1:443 = %d, want 302", code)
+	}
+	if code := callRedir("kvm01", "http", "127.0.0.1:80"); code != http.StatusFound {
+		t.Errorf("KVM 127.0.0.1:80 = %d, want 302", code)
+	}
+	for _, bad := range []string{"198.51.100.10:80", "192.168.1.1:80", "127.0.0.1:8080"} {
+		if code := callRedir("kvm01", "http", bad); code != http.StatusForbidden {
+			t.Errorf("KVM %s = %d, want 403", bad, code)
+		}
+	}
+	if code := callRedir("router01", "http", "192.168.1.1:80"); code != http.StatusFound {
+		t.Errorf("non-KVM 192.168.1.1:80 = %d, want 302", code)
+	}
+}
+
+func TestRedactProxyURL(t *testing.T) {
+	got := redactProxyURL("https://106.55.158.199:10443?rttysid=secret123456&foo=bar")
+	if strings.Contains(got, "secret123456") || !strings.Contains(got, "rttysid=%5Bredacted%5D") {
+		t.Errorf("redactProxyURL = %q", got)
 	}
 }

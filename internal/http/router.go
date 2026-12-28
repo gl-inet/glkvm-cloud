@@ -30,6 +30,11 @@ type Deps struct {
     AccessRepo        *sqlite.AccessRepo
     // DisconnectDevice drops a device's live connection and its sessions.
     DisconnectDevice func(devid string)
+    // Remote session revocation callbacks for web proxy and terminal sessions.
+    RevokeLoginSession    func(loginSID string)
+    RevokeUserSessions    func(userID int64)
+    ReconcileUserSessions func(userID int64)
+    ReconcileAllSessions  func()
     // LegacyScript renders the add device script for KVMs on firmware below
     // V1.11.0; used while legacy token access is on.
     LegacyScript func(reqHost string) (legacyscript.Script, error)
@@ -43,14 +48,14 @@ func RegisterAPIRoutes(r *gin.Engine, d Deps) {
         cfg = xconfig.Must()
     }
 
-    authH := handler.NewAuthHandler(d.UserSvc, d.SessionStore, d.TrustedDeviceRepo)
+    authH := handler.NewAuthHandler(d.UserSvc, d.SessionStore, d.TrustedDeviceRepo, d.RevokeLoginSession)
     meH := handler.NewMeHandler()
-    devH := handler.NewDeviceHandler(d.DevSvc, d.GroupRepo, d.RelationsRepo, d.AccessRepo, d.DeviceLogSvc, d.DisconnectDevice)
-    dgH := handler.NewDeviceGroupHandler(d.GroupRepo, d.RelationsRepo)
-    ugH := handler.NewUserGroupHandler(d.GroupRepo)
-    relH := handler.NewRelationsHandler(d.RelationsRepo)
+    devH := handler.NewDeviceHandler(d.DevSvc, d.GroupRepo, d.RelationsRepo, d.AccessRepo, d.DeviceLogSvc, d.DisconnectDevice, d.ReconcileAllSessions)
+    dgH := handler.NewDeviceGroupHandler(d.GroupRepo, d.RelationsRepo, d.ReconcileAllSessions)
+    ugH := handler.NewUserGroupHandler(d.GroupRepo, d.ReconcileAllSessions)
+    relH := handler.NewRelationsHandler(d.RelationsRepo, d.ReconcileUserSessions, d.ReconcileAllSessions)
 
-    userH := handler.NewUserHandler(d.UserSvc, d.GroupRepo, d.RelationsRepo, d.SessionStore)
+    userH := handler.NewUserHandler(d.UserSvc, d.GroupRepo, d.RelationsRepo, d.SessionStore, d.RevokeUserSessions, d.ReconcileUserSessions)
     personalH := handler.NewPersonalHandler(d.UserSvc, d.TrustedDeviceRepo, "GLKVM Cloud")
     devLogH := handler.NewDeviceLogHandler(d.DeviceLogSvc)
     notifH := handler.NewNotificationHandler(d.NotificationSvc)
@@ -76,6 +81,7 @@ func RegisterAPIRoutes(r *gin.Engine, d Deps) {
     // authed group
     api := r.Group("/api")
     api.Use(middleware.Auth(d.SessionStore, d.UserSvc, d.PermSvc))
+    api.Use(middleware.CSRF())
 
     // auth
     api.POST("/logout", middleware.Require(permission.AuthWrite), authH.Logout)

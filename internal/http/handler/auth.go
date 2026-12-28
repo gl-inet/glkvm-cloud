@@ -26,16 +26,18 @@ const (
 )
 
 type AuthHandler struct {
-	userSvc           *user.Service
-	sessionStore      *memory.SessionStore
-	trustedDeviceRepo trusteddevice.Repository
+	userSvc            *user.Service
+	sessionStore       *memory.SessionStore
+	trustedDeviceRepo  trusteddevice.Repository
+	revokeLoginSession func(loginSID string)
 }
 
-func NewAuthHandler(userSvc *user.Service, sessionStore *memory.SessionStore, tdRepo trusteddevice.Repository) *AuthHandler {
+func NewAuthHandler(userSvc *user.Service, sessionStore *memory.SessionStore, tdRepo trusteddevice.Repository, revokeLoginSession func(loginSID string)) *AuthHandler {
 	return &AuthHandler{
-		userSvc:           userSvc,
-		sessionStore:      sessionStore,
-		trustedDeviceRepo: tdRepo,
+		userSvc:            userSvc,
+		sessionStore:       sessionStore,
+		trustedDeviceRepo:  tdRepo,
+		revokeLoginSession: revokeLoginSession,
 	}
 }
 
@@ -116,6 +118,7 @@ func (h *AuthHandler) Login(c *gin.Context) {
 	}
 
 	h.sessionStore.Create(sid, userID)
+	middleware.SetSessionCookie(c, sid)
 
 	// Best-effort: refresh last_login_at. Failure here should not block login.
 	_ = h.userSvc.TouchLastLogin(c.Request.Context(), userID, time.Now().Unix())
@@ -176,21 +179,7 @@ func (h *AuthHandler) issueTrustedDevice(c *gin.Context, userID int64) {
 		log.Warn().Err(err).Msg("trusted device: create failed")
 		return
 	}
-	c.SetCookie(trustedDeviceCookieName, token, int(trustedDeviceTTL.Seconds()), "/", "", requestIsSecure(c), true)
-}
-
-// requestIsSecure reports whether the browser reached us over TLS, directly or
-// through a proxy that terminates it. Cookies carrying session or trusted-device
-// tokens are only marked Secure when that is true, so a plain-HTTP deployment
-// keeps working while an HTTPS one cannot leak the token over HTTP.
-func requestIsSecure(c *gin.Context) bool {
-	if c == nil || c.Request == nil {
-		return false
-	}
-	if c.Request.TLS != nil {
-		return true
-	}
-	return strings.EqualFold(strings.TrimSpace(c.GetHeader("X-Forwarded-Proto")), "https")
+	middleware.SetTrustedDeviceCookie(c, trustedDeviceCookieName, token, int(trustedDeviceTTL.Seconds()))
 }
 
 func clientIP(c *gin.Context) string {
@@ -214,21 +203,30 @@ func trimToLen(s string, n int) string {
 func (h *AuthHandler) Logout(c *gin.Context) {
 	traceID := middleware.GetTraceID(c)
 
-	// 1) Try bearer
-	authz := strings.TrimSpace(c.GetHeader("Authorization"))
-	if strings.HasPrefix(strings.ToLower(authz), "bearer ") {
-		token := strings.TrimSpace(authz[7:])
-		if token != "" {
-			h.sessionStore.Delete(token)
+	revoke := func(tok string) {
+		if tok == "" {
+			return
+		}
+		h.sessionStore.Delete(tok)
+		if h.revokeLoginSession != nil {
+			h.revokeLoginSession(tok)
 		}
 	}
 
-	// 2) Try cookie sid
-	if sid, err := c.Cookie("sid"); err == nil && strings.TrimSpace(sid) != "" {
-		h.sessionStore.Delete(strings.TrimSpace(sid))
-		// 清 cookie
-		c.SetCookie("sid", "", -1, "/", "", requestIsSecure(c), true)
+	// 1) Try bearer
+	authz := strings.TrimSpace(c.GetHeader("Authorization"))
+	if strings.HasPrefix(strings.ToLower(authz), "bearer ") {
+		revoke(strings.TrimSpace(authz[7:]))
 	}
+
+	// 2) Try Token header
+	revoke(strings.TrimSpace(c.GetHeader("Token")))
+
+	// 3) Try cookie sid
+	if sid, err := c.Cookie("sid"); err == nil {
+		revoke(strings.TrimSpace(sid))
+	}
+	middleware.ClearSessionCookie(c)
 
 	dto.Write(c, dto.Ok(traceID, dto.LogoutResp{}))
 }

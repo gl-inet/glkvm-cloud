@@ -34,7 +34,6 @@ import (
 	"path"
 	"rttys/internal/domain/device"
 	"rttys/internal/domain/devicelog"
-	"rttys/internal/domain/identity"
 	"rttys/internal/domain/notification"
 	"rttys/internal/domain/permission"
 	"rttys/internal/domain/user"
@@ -68,7 +67,14 @@ var sessionStore *memory.SessionStore
 
 const defaultDBPath = "/home/database/glkvm-cloud.db"
 
-func InitAppContainer(r *gin.Engine, disconnectDevice func(devid string)) (*AppContainer, error) {
+type SessionRevoker struct {
+	RevokeLoginSession    func(loginSID string)
+	RevokeUserSessions    func(userID int64)
+	ReconcileUserSessions func(userID int64)
+	ReconcileAllSessions  func()
+}
+
+func InitAppContainer(r *gin.Engine, disconnectDevice func(devid string), revoker SessionRevoker) (*AppContainer, error) {
 	ctx := context.Background()
 	cfg := xconfig.Must()
 	// --- DB ---
@@ -123,7 +129,11 @@ func InitAppContainer(r *gin.Engine, disconnectDevice func(devid string)) (*AppC
 		DeviceLogSvc:      deviceLogSvc,
 		NotificationSvc:   notificationSvc,
 		AccessRepo:        sqlite.NewAccessRepo(appDB.Gorm()),
-		DisconnectDevice:  disconnectDevice,
+		DisconnectDevice:      disconnectDevice,
+		RevokeLoginSession:    revoker.RevokeLoginSession,
+		RevokeUserSessions:    revoker.RevokeUserSessions,
+		ReconcileUserSessions: revoker.ReconcileUserSessions,
+		ReconcileAllSessions:  revoker.ReconcileAllSessions,
 		LegacyScript: func(reqHost string) (legacyscript.Script, error) {
 			return legacyScript(cfg, reqHost)
 		},
@@ -260,7 +270,12 @@ func (srv *RttyServer) ListenAPI() error {
 		httpProxyRedirect(srv, c, "")
 	})
 
-	container, err := InitAppContainer(r, srv.DisconnectDevice)
+	container, err := InitAppContainer(r, srv.DisconnectDevice, SessionRevoker{
+		RevokeLoginSession:    srv.RevokeLoginSession,
+		RevokeUserSessions:    srv.RevokeUserSessions,
+		ReconcileUserSessions: srv.ReconcileUserSessions,
+		ReconcileAllSessions:  srv.ReconcileAllSessions,
+	})
 	if err != nil {
 		return err
 	}
@@ -412,6 +427,18 @@ func httpAuth(_ *xconfig.Config, c *gin.Context) bool {
 	return ok
 }
 
+// loginSIDFromCtx returns the trimmed login sid cookie from c, or "".
+func loginSIDFromCtx(c *gin.Context) string {
+	if c == nil || c.Request == nil {
+		return ""
+	}
+	sid, err := c.Cookie("sid")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(sid)
+}
+
 // userIDFromCtx returns the logged-in user's id from the session cookie, or 0
 // when no session can be resolved. Session state is in memory, so no DB lookup.
 func userIDFromCtx(c *gin.Context) int64 {
@@ -461,40 +488,11 @@ func principalFromCtx(c *gin.Context) (int64, string) {
 //
 // Ungrouped devices therefore stay admin-only. Fails closed on any error.
 func canAccessDevice(c *gin.Context, devid string) bool {
-	devid = strings.TrimSpace(devid)
-	if devid == "" {
-		return false
-	}
-
 	uid := userIDFromCtx(c)
 	if uid == 0 {
 		return false
 	}
-
-	cont := sqlite.TryContainer()
-	if cont == nil || cont.Gorm == nil || cont.UserSvc == nil {
-		return false
-	}
-
-	// GetByID rejects disabled accounts, same as the /api auth middleware.
-	u, err := cont.UserSvc.GetByID(c.Request.Context(), uid)
-	if err != nil || u == nil {
-		return false
-	}
-	if u.Role == identity.RoleAdmin {
-		return true
-	}
-
-	var n int64
-	err = cont.Gorm.WithContext(c.Request.Context()).Raw(
-		`SELECT COUNT(1)
-		   FROM devices d
-		   JOIN user_group_device_group_links l ON l.device_group_id = d.device_group_id
-		   JOIN user_group_members m ON m.group_id = l.user_group_id
-		  WHERE d.ddns = ? AND m.user_id = ?`,
-		devid, uid,
-	).Scan(&n).Error
-	return err == nil && n > 0
+	return canUserAccessDevice(c.Request.Context(), uid, devid)
 }
 
 // forbidDeviceAccess rejects a control request for a device the caller may not

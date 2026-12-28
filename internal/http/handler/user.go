@@ -16,18 +16,22 @@ import (
 )
 
 type UserHandler struct {
-	userSvc       *user.Service
-	groupRepo     *sqlite.GroupRepo
-	relationsRepo *sqlite.RelationsRepo
-	sessionStore  *memory.SessionStore
+	userSvc               *user.Service
+	groupRepo             *sqlite.GroupRepo
+	relationsRepo         *sqlite.RelationsRepo
+	sessionStore          *memory.SessionStore
+	revokeUserSessions    func(userID int64)
+	reconcileUserSessions func(userID int64)
 }
 
-func NewUserHandler(userSvc *user.Service, groupRepo *sqlite.GroupRepo, relationsRepo *sqlite.RelationsRepo, sessionStore *memory.SessionStore) *UserHandler {
+func NewUserHandler(userSvc *user.Service, groupRepo *sqlite.GroupRepo, relationsRepo *sqlite.RelationsRepo, sessionStore *memory.SessionStore, revokeUserSessions, reconcileUserSessions func(userID int64)) *UserHandler {
 	return &UserHandler{
-		userSvc:       userSvc,
-		groupRepo:     groupRepo,
-		relationsRepo: relationsRepo,
-		sessionStore:  sessionStore,
+		userSvc:               userSvc,
+		groupRepo:             groupRepo,
+		relationsRepo:         relationsRepo,
+		sessionStore:          sessionStore,
+		revokeUserSessions:    revokeUserSessions,
+		reconcileUserSessions: reconcileUserSessions,
 	}
 }
 
@@ -206,6 +210,19 @@ func (h *UserHandler) UpdateUser(c *gin.Context) {
         }
     }
 
+    passwordChanged := req.Password != nil && *req.Password != ""
+    roleChanged := req.Role != nil && *req.Role != "" && *req.Role != string(target.Role)
+    if passwordChanged || roleChanged {
+        if h.sessionStore != nil {
+            h.sessionStore.DeleteByUserID(id)
+        }
+        if h.revokeUserSessions != nil {
+            h.revokeUserSessions(id)
+        }
+    } else if req.UserGroupIDs != nil && h.reconcileUserSessions != nil {
+        h.reconcileUserSessions(id)
+    }
+
     dto.Write(c, dto.Ok(traceID, struct{}{}))
 }
 
@@ -243,6 +260,9 @@ func (h *UserHandler) DeleteUser(c *gin.Context) {
 	if err := h.userSvc.DeleteUser(c.Request.Context(), id); err != nil {
 		dto.Write(c, dto.Err(traceID, dto.CodeInternalError, "Internal error", nil))
 		return
+	}
+	if h.revokeUserSessions != nil {
+		h.revokeUserSessions(id)
 	}
     dto.Write(c, dto.Ok(traceID, dto.DeleteUserResp{}))
 }

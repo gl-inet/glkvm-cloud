@@ -101,6 +101,9 @@ func (f *apiFixture) call(t *testing.T, method, path, sid string, body any) enve
 	}
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest(method, path, rdr)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	req.AddCookie(&http.Cookie{Name: "sid", Value: sid})
 	f.r.ServeHTTP(w, req)
 	var env envelope

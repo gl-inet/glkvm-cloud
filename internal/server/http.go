@@ -59,11 +59,61 @@ type HttpProxySession struct {
 	destaddr string
 	https    bool
 	logID    int64 // device-event-log row id (0 if not recorded)
+	userID   int64
+	loginSID string
+}
+
+type httpProxyTicket struct {
+	proxySID  string
+	loginSID  string
+	userID    int64
+	devid     string
+	expiresAt time.Time
 }
 
 var httpProxySessions = sync.Map{}
+var httpProxyTickets = sync.Map{}
 
-const httpProxySessionsExpire = 15 * time.Minute
+const (
+	httpProxySessionsExpire = 15 * time.Minute
+	httpProxyTicketTTL      = 30 * time.Second
+)
+
+func proxySessionSetCookie(sid, cookiePath string, secure bool) string {
+	if secure {
+		return fmt.Sprintf("rtty-http-sid=%s; Path=%s; HttpOnly; Secure; SameSite=Lax", sid, cookiePath)
+	}
+	return fmt.Sprintf("rtty-http-sid=%s; Path=%s; HttpOnly; SameSite=Lax", sid, cookiePath)
+}
+
+func isAllowedKVMWebTarget(ip net.IP, port uint16) bool {
+	return ip != nil && ip.Equal(net.IPv4(127, 0, 0, 1)) && (port == 443 || port == 80)
+}
+
+func redactProxyURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		if idx := strings.Index(raw, "?"); idx >= 0 {
+			return raw[:idx] + "?[redacted]"
+		}
+		return raw
+	}
+	q := u.Query()
+	if q.Has("rttysid") {
+		q.Set("rttysid", "[redacted]")
+		u.RawQuery = q.Encode()
+	}
+	return u.String()
+}
+
+func deleteTicketsForProxySID(proxySID string) {
+	httpProxyTickets.Range(func(k, v any) bool {
+		if tkt, ok := v.(*httpProxyTicket); ok && tkt.proxySID == proxySID {
+			httpProxyTickets.Delete(k)
+		}
+		return true
+	})
+}
 
 // The device web learns it is open remotely through this platform, so it can
 // hide what would cut the tunnel it is served over: the page reads the
@@ -168,13 +218,22 @@ func httpProxySessionsClean() {
 	for {
 		time.Sleep(time.Second * 30)
 
+		now := time.Now()
+		httpProxyTickets.Range(func(key, value any) bool {
+			tkt := value.(*httpProxyTicket)
+			if now.After(tkt.expiresAt) {
+				httpProxyTickets.Delete(key)
+			}
+			return true
+		})
 		httpProxySessions.Range(func(key, value any) bool {
 			ses := value.(*HttpProxySession)
-			if time.Now().Unix() > ses.expire.Load() {
-				log.Debug().Msgf("Http proxy session '%s' expired", key)
+			if now.Unix() > ses.expire.Load() {
+				log.Debug().Msgf("Http proxy session expired for device '%s'", ses.devid)
 				endWebSessionLog(ses)
 				ses.cancel()
 				httpProxySessions.Delete(key)
+				deleteTicketsForProxySID(key.(string))
 			}
 			return true
 		})
@@ -222,6 +281,35 @@ func doHttpProxy(srv *RttyServer, c net.Conn) {
 			sendHTTPErrorResponse(c, "invalid")
 			return
 		}
+		// Redeem a short-lived one-time ticket issued by httpProxyRedirect.
+		rawTkt, ok := httpProxyTickets.LoadAndDelete(name)
+		if !ok {
+			sendHTTPErrorResponse(c, "unauthorized")
+			return
+		}
+		tkt := rawTkt.(*httpProxyTicket)
+		if time.Now().After(tkt.expiresAt) {
+			sendHTTPErrorResponse(c, "unauthorized")
+			return
+		}
+		if devID != "" && devID != tkt.devid {
+			sendHTTPErrorResponse(c, "invalid")
+			return
+		}
+		// On a shared host (IP or path access), the browser sends the platform
+		// sid cookie: require it to match the login session that created this proxy.
+		sharedHost := devID == "" || pathAccess
+		if sharedHost && tkt.loginSID != "" {
+			sidCookie, err := req.Cookie("sid")
+			if err != nil || strings.TrimSpace(sidCookie.Value) != tkt.loginSID {
+				sendHTTPErrorResponse(c, "unauthorized")
+				return
+			}
+		}
+		if _, ok := httpProxySessions.Load(tkt.proxySID); !ok {
+			sendHTTPErrorResponse(c, "unauthorized")
+			return
+		}
 		// Under /access/<devid> the cookies stay on that device's path, so
 		// devices open side by side in one browser keep their own sessions.
 		location, cookiePath := "/", "/"
@@ -229,9 +317,10 @@ func doHttpProxy(srv *RttyServer, c net.Conn) {
 			location, cookiePath = "/access/"+devID+"/", "/access/"+devID
 		}
 		_, overTLS := c.(*tls.Conn)
+		secure := overTLS || proto == "https"
 		Write302WithCookies(c, location,
-			fmt.Sprintf("rtty-http-sid=%s; Path=%s; HttpOnly", name, cookiePath),
-			cloudSessionSetCookie(overTLS || proto == "https", cookiePath))
+			proxySessionSetCookie(tkt.proxySID, cookiePath, secure),
+			cloudSessionSetCookie(secure, cookiePath))
 		return
 	}
 
@@ -245,12 +334,22 @@ func doHttpProxy(srv *RttyServer, c net.Conn) {
 
 	sesVal, ok := httpProxySessions.Load(sid)
 	if !ok {
-		log.Debug().Msgf(`not found httpProxySession "%s"`, sid)
+		log.Debug().Msg("not found httpProxySession")
 		sendHTTPErrorResponse(c, "unauthorized")
 		return
 	}
 
 	ses := sesVal.(*HttpProxySession)
+	if ses.loginSID != "" && sessionStore != nil {
+		if _, ok := sessionStore.Get(ses.loginSID); !ok {
+			if _, loaded := httpProxySessions.LoadAndDelete(sid); loaded {
+				endWebSessionLog(ses)
+				ses.cancel()
+			}
+			sendHTTPErrorResponse(c, "unauthorized")
+			return
+		}
+	}
 
 	dev := srv.GetDevice(ses.group, ses.devid)
 	if dev == nil {
@@ -348,7 +447,7 @@ func httpProxyRedirect(srv *RttyServer, c *gin.Context, group string) {
 
 	log.Debug().Msgf("httpProxyRedirect devid: %s, proto: %s, addr: %s, path: %s", devid, proto, addr, rawPath)
 
-	_, _, err := httpProxyVaildAddr(addr)
+	destIP, destPort, err := httpProxyVaildAddr(addr)
 	if err != nil {
 		log.Debug().Msgf("invalid addr: %s", addr)
 		c.Status(http.StatusBadRequest)
@@ -365,6 +464,12 @@ func httpProxyRedirect(srv *RttyServer, c *gin.Context, group string) {
 	dev := srv.GetDevice(group, devid)
 	if dev == nil {
 		c.Redirect(http.StatusFound, "/error/offline")
+		return
+	}
+
+	if dev.IsKVM() && !isAllowedKVMWebTarget(destIP, destPort) {
+		log.Warn().Str("devid", devid).Str("addr", addr).Msg("rejected non-loopback web proxy target for KVM device")
+		c.Data(http.StatusForbidden, "text/html; charset=utf-8", []byte(generateErrorHTML("unauthorized")))
 		return
 	}
 
@@ -398,19 +503,21 @@ func httpProxyRedirect(srv *RttyServer, c *gin.Context, group string) {
 		location += "&" + path.RawQuery
 	}
 
-	sid, err := c.Cookie("rtty-http-sid")
-	log.Info().Msgf("rtty-http-sid: %s", sid)
-	if err == nil {
-		if v, loaded := httpProxySessions.LoadAndDelete(sid); loaded {
+	if oldSID, err := c.Cookie("rtty-http-sid"); err == nil && oldSID != "" {
+		if v, loaded := httpProxySessions.LoadAndDelete(oldSID); loaded {
 			s := v.(*HttpProxySession)
 			endWebSessionLog(s)
 			s.cancel()
-			log.Debug().Msgf(`del old httpProxySession "%s" for device "%s"`, sid, devid)
+			deleteTicketsForProxySID(oldSID)
+			log.Debug().Msgf("del old httpProxySession for device %q", devid)
 		}
 	}
 
-	sid = utils.GenUniqueID()
-	log.Info().Msgf("rtty-http-sid: %s", sid)
+	loginSID := loginSIDFromCtx(c)
+	userID := userIDFromCtx(c)
+
+	proxySID := utils.GenUniqueID()
+	ticket := utils.GenUniqueID()
 	ctx, cancel := context.WithCancel(dev.ctx)
 
 	ses := &HttpProxySession{
@@ -420,6 +527,8 @@ func httpProxyRedirect(srv *RttyServer, c *gin.Context, group string) {
 		group:    group,
 		destaddr: addr,
 		https:    proto == "https",
+		userID:   userID,
+		loginSID: loginSID,
 	}
 	if cont := sqlite.TryContainer(); cont != nil && cont.DeviceLogSvc != nil {
 		actorID, actorName := principalFromCtx(c)
@@ -439,9 +548,16 @@ func httpProxyRedirect(srv *RttyServer, c *gin.Context, group string) {
 		}
 	}
 	ses.Expire()
-	httpProxySessions.Store(sid, ses)
+	httpProxySessions.Store(proxySID, ses)
+	httpProxyTickets.Store(ticket, &httpProxyTicket{
+		proxySID:  proxySID,
+		loginSID:  loginSID,
+		userID:    userID,
+		devid:     devid,
+		expiresAt: time.Now().Add(httpProxyTicketTTL),
+	})
 
-	log.Debug().Msgf(`new httpProxySession "%s" for device "%s"`, sid, devid)
+	log.Debug().Msgf("new httpProxySession created for device %q", devid)
 
 	domain := c.Request.Header.Get("HttpProxyRedirDomain")
 	if domain == "" {
@@ -457,8 +573,8 @@ func httpProxyRedirect(srv *RttyServer, c *gin.Context, group string) {
 	// joined with an access code run firmware whose web works under the
 	// /access/<devid> prefix; the others keep their per-device host.
 	if strings.EqualFold(strings.TrimSpace(c.GetHeader(accessStyleHeader)), "path") && dev.certMAC != "" {
-		location = pathAccessLocation(c.Request, devid, path.Path, sid)
-		log.Info().Msgf("Using path redirect: %s", location)
+		location = pathAccessLocation(c.Request, devid, path.Path, ticket)
+		log.Info().Msgf("Using path redirect: %s", redactProxyURL(location))
 		c.Redirect(http.StatusFound, location)
 		return
 	}
@@ -474,14 +590,14 @@ func httpProxyRedirect(srv *RttyServer, c *gin.Context, group string) {
 	ip := net.ParseIP(hostname)
 	isIP := ip != nil
 	if isIP {
-		location = fmt.Sprintf("https://%s%s?rttysid=%s", hostname, cfg.AddrHttpProxy, sid)
-		log.Info().Msgf("Using IP redirect: %s", location)
+		location = fmt.Sprintf("https://%s%s?rttysid=%s", hostname, cfg.AddrHttpProxy, ticket)
+		log.Info().Msgf("Using IP redirect: %s", redactProxyURL(location))
 	} else {
 		redirHost := proxy.BuildRedirectHost(hostname, devid)
 		// Keep original behavior when NOT in reverse proxy mode
 		if !cfg.ReverseProxyEnabled {
-			location = fmt.Sprintf("https://%s%s?rttysid=%s", redirHost, cfg.AddrHttpProxy, sid)
-			log.Info().Msgf("Using domain redirect: %s", location)
+			location = fmt.Sprintf("https://%s%s?rttysid=%s", redirHost, cfg.AddrHttpProxy, ticket)
+			log.Info().Msgf("Using domain redirect: %s", redactProxyURL(location))
 		} else {
 			// ---- verify forwarded headers from reverse proxy ----
 			rawHost := c.GetHeader("Host")
@@ -542,8 +658,8 @@ func httpProxyRedirect(srv *RttyServer, c *gin.Context, group string) {
 				hostPort := proxy.JoinHostPortIfNeeded(deviceHost, scheme, port)
 
 				redirectPath := c.Request.URL.Path
-				location = proxy.BuildRedirectLocation(scheme, hostPort, redirectPath, sid)
-				log.Info().Msgf("Using domain redirect (proxy mode, DEVICE_ENDPOINT_HOST): %s", location)
+				location = proxy.BuildRedirectLocation(scheme, hostPort, redirectPath, ticket)
+				log.Info().Msgf("Using domain redirect (proxy mode, DEVICE_ENDPOINT_HOST): %s", redactProxyURL(location))
 			} else {
 				// 1) external port: prefer the one user actually accessed
 				port := ""
@@ -561,13 +677,13 @@ func httpProxyRedirect(srv *RttyServer, c *gin.Context, group string) {
 				hostPort := proxy.JoinHostPortIfNeeded(redirHost, scheme, port)
 
 				redirectPath := c.Request.URL.Path
-				location = proxy.BuildRedirectLocation(scheme, hostPort, redirectPath, sid)
-				log.Info().Msgf("Using domain redirect (proxy mode): %s", location)
+				location = proxy.BuildRedirectLocation(scheme, hostPort, redirectPath, ticket)
+				log.Info().Msgf("Using domain redirect (proxy mode): %s", redactProxyURL(location))
 			}
 		}
 	}
 
-	log.Info().Msgf("Final redirect location: %s", location)
+	log.Info().Msgf("Final redirect location: %s", redactProxyURL(location))
 	c.Redirect(http.StatusFound, location)
 }
 
