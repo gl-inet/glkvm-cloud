@@ -72,7 +72,7 @@ You need Docker and Docker Compose 1.27 or later, or the `docker compose` plugin
    - `LDAP_USER_FILTER`: LDAP query filter (default: `(uid=%s)`)
    - `LDAP_ALLOWED_GROUPS`: comma-separated list of authorized groups (optional)
    - `LDAP_ALLOWED_USERS`: comma-separated list of authorized users (optional)
-   - `LDAP_ADMIN_GROUP` / `LDAP_ADMIN_USERS`: comma-separated groups and usernames that get the admin role (optional). Other LDAP users get the Operator role
+   - `LDAP_ADMIN_GROUP` / `LDAP_ADMIN_USERS`: groups and usernames that get the admin role (optional; comma-separated for short CNs, semicolon `;`-separated for multiple full DNs). Other LDAP users get the Operator role
 
    **OIDC Authentication (Optional):**
 
@@ -207,3 +207,4 @@ Besides reverse proxy mode above, it takes one line in Nginx: in the web UI bloc
 - Only devices added with an access code are opened by path. Devices added with the script keep their own host `<deviceId>.<domain>`, which still needs the wildcard setup: keep the `*.example.com` server block while you have them
 - Several devices can be open in one browser at the same time
 - It needs Nginx in front, so it is not available when the platform is accessed by IP
+- **Security note**: Path-based access serves device pages on the same origin as the Web UI, so only use it with **trusted devices**; use per-device subdomains when isolating untrusted devices

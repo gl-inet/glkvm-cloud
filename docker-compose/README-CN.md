@@ -72,7 +72,7 @@ cd glkvm-cloud/docker-compose/
 - `LDAP_USER_FILTER`：用户查询过滤器（默认 `(uid=%s)`）
 - `LDAP_ALLOWED_GROUPS`：允许访问的群组列表（可选）
 - `LDAP_ALLOWED_USERS`：允许访问的用户列表（可选）
-- `LDAP_ADMIN_GROUP` / `LDAP_ADMIN_USERS`：给予管理员角色的群组和用户名，逗号分隔（可选）。其他 LDAP 用户为运维员角色
+- `LDAP_ADMIN_GROUP` / `LDAP_ADMIN_USERS`：给予管理员角色的群组和用户名（可选；普通组名用逗号分隔，若填写多个完整 DN 请用分号 `;` 分隔）。其他 LDAP 用户为运维员角色
 
 ### OIDC 认证（可选）
 
@@ -210,3 +210,4 @@ https://www.example.com/access/<deviceId>/  → 设备远程访问
 - 只有用接入码接入的设备按路径访问。用脚本添加的设备仍然使用自己的子域名 `<deviceId>.<域名>`，需要泛域名配置：有这类设备时请保留 `*.example.com` 的 server 块
 - 同一个浏览器可以同时打开多台设备
 - 必须在前面配 Nginx，通过 IP 访问平台时不可用
+- **安全提示**：按路径访问时设备页面与平台共享同一域名和源（Origin），请仅用于**可信设备**；若需隔离不可信设备，请使用默认的独立设备子域名模式
