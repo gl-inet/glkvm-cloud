@@ -236,17 +236,22 @@ func TestLDAPGroupMembershipExactMatching(t *testing.T) {
 	if ok, _, isAdmin, err := NewLDAPAuthenticator(baseCfg("", "cn=admin,ou=groups,dc=example,dc=com")).Authenticate("bob", "pw"); !ok || !isAdmin || err != nil {
 		t.Errorf("bob in full DN admin: ok=%v isAdmin=%v err=%v, want ok=true isAdmin=true", ok, isAdmin, err)
 	}
-	if got := NewLDAPAuthenticator(baseCfg("", "")).buildUserFilter("admin)(|(uid=*"); strings.Contains(got, ")(|(") {
-		t.Errorf("buildUserFilter did not escape metacharacters: %q", got)
+	if got, err := NewLDAPAuthenticator(baseCfg("", "")).buildUserFilter("admin)(|(uid=*"); err != nil || strings.Contains(got, ")(|(") {
+		t.Errorf("buildUserFilter did not escape metacharacters: got=%q err=%v", got, err)
 	}
 	multiCfg := baseCfg("", "")
 	multiCfg.LdapUserFilter = "(&(objectClass=person)(|(uid=%s)(mail=%s)))"
-	if got := NewLDAPAuthenticator(multiCfg).buildUserFilter("alice"); got != "(&(objectClass=person)(|(uid=alice)(mail=alice)))" {
-		t.Errorf("multi-placeholder buildUserFilter = %q", got)
+	if got, err := NewLDAPAuthenticator(multiCfg).buildUserFilter("alice"); err != nil || got != "(&(objectClass=person)(|(uid=alice)(mail=alice)))" {
+		t.Errorf("multi-placeholder buildUserFilter = %q err=%v", got, err)
+	}
+	indexedCfg := baseCfg("", "")
+	indexedCfg.LdapUserFilter = "(&(objectClass=person)(|(uid=%[1]s)(mail=%[1]s)))"
+	if got, err := NewLDAPAuthenticator(indexedCfg).buildUserFilter("alice"); err != nil || got != "(&(objectClass=person)(|(uid=alice)(mail=alice)))" {
+		t.Errorf("indexed-placeholder buildUserFilter = %q err=%v", got, err)
 	}
 	noPlaceCfg := baseCfg("", "")
 	noPlaceCfg.LdapUserFilter = "(uid=fixed)"
-	if got := NewLDAPAuthenticator(noPlaceCfg).buildUserFilter("alice"); got != "(uid=fixed)" {
-		t.Errorf("no-placeholder buildUserFilter = %q", got)
+	if got, err := NewLDAPAuthenticator(noPlaceCfg).buildUserFilter("alice"); err == nil {
+		t.Errorf("missing-placeholder buildUserFilter succeeded with %q, want error", got)
 	}
 }

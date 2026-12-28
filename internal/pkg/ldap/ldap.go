@@ -235,18 +235,29 @@ func memberOfMatchesGroup(memberOfDN, groupName string) bool {
 }
 
 // buildUserFilter formats the configured user search filter with an escaped username.
-func (l *LDAPAuthenticator) buildUserFilter(username string) string {
+// It supports both %s and %[1]s (including multiple occurrences) and rejects
+// misconfigured filters that omit a username placeholder.
+func (l *LDAPAuthenticator) buildUserFilter(username string) (string, error) {
     escaped := ldap.EscapeFilter(username)
-    if l.config.LdapUserFilter == "" {
-        return fmt.Sprintf("(uid=%s)", escaped)
+    tpl := strings.TrimSpace(l.config.LdapUserFilter)
+    if tpl == "" {
+        return fmt.Sprintf("(uid=%s)", escaped), nil
     }
-    return strings.ReplaceAll(l.config.LdapUserFilter, "%s", escaped)
+    if !strings.Contains(tpl, "%s") && !strings.Contains(tpl, "%[1]s") {
+        return "", fmt.Errorf("invalid LDAP_USER_FILTER: missing %%s placeholder")
+    }
+    f := strings.ReplaceAll(tpl, "%[1]s", escaped)
+    f = strings.ReplaceAll(f, "%s", escaped)
+    return f, nil
 }
 
 // 基于用户名搜索用户DN (Search for user DN based on username)
 func (l *LDAPAuthenticator) findUserDN(conn *ldap.Conn, username string) (string, error) {
     // 准备搜索过滤器 (Prepare search filter)
-    filter := l.buildUserFilter(username)
+    filter, err := l.buildUserFilter(username)
+    if err != nil {
+        return "", err
+    }
 
     // 执行搜索 (Perform search)
     searchRequest := ldap.NewSearchRequest(
@@ -394,7 +405,10 @@ func (l *LDAPAuthenticator) isGroupMember(conn *ldap.Conn, userDN, username, gro
     }
 
     // 模式2：通过用户名搜索用户并检查memberOf属性 (Pattern 2: Search for user by username and check memberOf attribute)
-    userFilter := l.buildUserFilter(username)
+    userFilter, err := l.buildUserFilter(username)
+    if err != nil {
+        return false, err
+    }
 
     userSearchRequest := ldap.NewSearchRequest(
         l.config.LdapBaseDN,
@@ -427,7 +441,10 @@ func (l *LDAPAuthenticator) isGroupMember(conn *ldap.Conn, userDN, username, gro
 // 查找用户的实际DN (Find the user's actual DN)
 func (l *LDAPAuthenticator) findActualUserDN(conn *ldap.Conn, username string) (string, error) {
     // 使用配置的用户过滤器搜索用户 (Search for user using configured user filter)
-    userFilter := l.buildUserFilter(username)
+    userFilter, err := l.buildUserFilter(username)
+    if err != nil {
+        return "", err
+    }
 
     userSearchRequest := ldap.NewSearchRequest(
         l.config.LdapBaseDN,
