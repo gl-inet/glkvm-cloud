@@ -235,6 +235,7 @@ func TestSameOriginRequestChromiumWebSocketNoFetchSite(t *testing.T) {
 		{"nginx behind TLS LB domain no Sec-Fetch-Site", "https://www.example.com", "www.example.com", "http", "80", false, true},
 		{"subdomain still rejected behind proxy", "https://dev1.example.com", "www.example.com", "https", "443", false, false},
 		{"external domain still rejected behind proxy", "https://evil.example", "www.example.com", "https", "443", false, false},
+		{"plain http cross-port origin rejected behind proxy", "http://www.example.com:10443", "www.example.com", "https", "443", false, false},
 		{"IP cross-port :10443 still rejected even without TLS", "https://106.55.158.199:10443", "106.55.158.199", "https", "443", false, false},
 		{"IP cross-port :10443 rejected with direct TLS", "https://106.55.158.199:10443", "106.55.158.199", "", "", true, false},
 	} {

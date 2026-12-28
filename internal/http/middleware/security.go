@@ -166,7 +166,7 @@ func originMatchesRequest(rawURL string, r *http.Request) bool {
 	// forwarded scheme/port differ from the browser's Origin, and Chromium
 	// omits Sec-Fetch-Site on WebSocket handshakes. Match exact domain hostname
 	// only (never subdomains, never IP hosts where :10443 shares the IP).
-	if r != nil && r.TLS == nil && !isIPHostname(wantHost) {
+	if r != nil && r.TLS == nil && gotScheme == "https" && !isIPHostname(wantHost) {
 		return bareHostname(gotHost) == bareHostname(wantHost)
 	}
 	return false
