@@ -150,13 +150,103 @@ func (l *LDAPAuthenticator) connect() (*ldap.Conn, error) {
     return conn, nil
 }
 
+// splitGroupList splits a configured group list while preserving full DNs
+// (which contain commas). Semicolons separate multiple DNs; a single valid DN
+// is kept intact; otherwise entries are split on commas.
+func splitGroupList(raw string) []string {
+    raw = strings.TrimSpace(raw)
+    if raw == "" {
+        return nil
+    }
+    if strings.Contains(raw, ";") {
+        parts := strings.Split(raw, ";")
+        out := make([]string, 0, len(parts))
+        for _, p := range parts {
+            if p = strings.TrimSpace(p); p != "" {
+                out = append(out, p)
+            }
+        }
+        return out
+    }
+    if strings.Contains(raw, "=") {
+        if _, err := ldap.ParseDN(raw); err == nil {
+            return []string{raw}
+        }
+    }
+    parts := strings.Split(raw, ",")
+    out := make([]string, 0, len(parts))
+    for _, p := range parts {
+        if p = strings.TrimSpace(p); p != "" {
+            out = append(out, p)
+        }
+    }
+    return out
+}
+
+// equalDN reports whether two LDAP distinguished names are equivalent after
+// RFC 4514 parsing and case-insensitive RDN normalization.
+func equalDN(a, b string) bool {
+    a = strings.TrimSpace(a)
+    b = strings.TrimSpace(b)
+    if a == "" || b == "" {
+        return false
+    }
+    dnA, errA := ldap.ParseDN(a)
+    dnB, errB := ldap.ParseDN(b)
+    if errA != nil || errB != nil {
+        return false
+    }
+    return dnA.EqualFold(dnB)
+}
+
+// dnMatchesLeafRDN reports whether rawDN parses as a valid DN whose leaf
+// (first) RDN contains an attribute matching attrType=expectedValue
+// (case-insensitive exact value match, never substring).
+func dnMatchesLeafRDN(rawDN, attrType, expectedValue string) bool {
+    rawDN = strings.TrimSpace(rawDN)
+    expectedValue = strings.TrimSpace(expectedValue)
+    if rawDN == "" || expectedValue == "" {
+        return false
+    }
+    dn, err := ldap.ParseDN(rawDN)
+    if err != nil || len(dn.RDNs) == 0 {
+        return false
+    }
+    for _, attr := range dn.RDNs[0].Attributes {
+        if strings.EqualFold(attr.Type, attrType) && strings.EqualFold(attr.Value, expectedValue) {
+            return true
+        }
+    }
+    return false
+}
+
+// memberOfMatchesGroup checks whether a memberOf DN matches groupName.
+// If groupName is itself a DN (e.g. "cn=admins,ou=groups,dc=example,dc=com"),
+// it compares full normalized DNs; otherwise it requires an exact leaf cn RDN match.
+func memberOfMatchesGroup(memberOfDN, groupName string) bool {
+    groupName = strings.TrimSpace(groupName)
+    if groupName == "" {
+        return false
+    }
+    if strings.Contains(groupName, "=") {
+        return equalDN(memberOfDN, groupName)
+    }
+    return dnMatchesLeafRDN(memberOfDN, "cn", groupName)
+}
+
+// buildUserFilter formats the configured user search filter with an escaped username.
+func (l *LDAPAuthenticator) buildUserFilter(username string) string {
+    escaped := ldap.EscapeFilter(username)
+    if l.config.LdapUserFilter == "" {
+        return fmt.Sprintf("(uid=%s)", escaped)
+    }
+    return fmt.Sprintf(l.config.LdapUserFilter, escaped)
+}
+
 // 基于用户名搜索用户DN (Search for user DN based on username)
 func (l *LDAPAuthenticator) findUserDN(conn *ldap.Conn, username string) (string, error) {
     // 准备搜索过滤器 (Prepare search filter)
-    filter := fmt.Sprintf(l.config.LdapUserFilter, username)
-    if l.config.LdapUserFilter == "" {
-        filter = fmt.Sprintf("(uid=%s)", username)
-    }
+    filter := l.buildUserFilter(username)
 
     // 执行搜索 (Perform search)
     searchRequest := ldap.NewSearchRequest(
@@ -214,7 +304,7 @@ func (l *LDAPAuthenticator) checkAuthorization(conn *ldap.Conn, userDN, username
 
 // 检查用户是否属于任何允许的组 (Check if user belongs to any of the allowed groups)
 func (l *LDAPAuthenticator) checkGroupMembership(conn *ldap.Conn, userDN, username string) (bool, error) {
-    allowedGroups := strings.Split(strings.TrimSpace(l.config.LdapAllowedGroups), ",")
+    allowedGroups := splitGroupList(l.config.LdapAllowedGroups)
 
     for _, group := range allowedGroups {
         group = strings.TrimSpace(group)
@@ -247,12 +337,20 @@ func (l *LDAPAuthenticator) isGroupMember(conn *ldap.Conn, userDN, username, gro
 
     // 尝试不同的常见组搜索模式 (Try different common group search patterns)
 
-    // 模式1：通过CN搜索组并检查成员属性 (Pattern 1: Search for group by CN and check member attribute)
-    groupFilter := fmt.Sprintf("(cn=%s)", groupName)
+    // 模式1：搜索组并检查成员属性 (Pattern 1: Search for group and check member attributes)
+    searchBase := l.config.LdapBaseDN
+    searchScope := ldap.ScopeWholeSubtree
+    groupFilter := fmt.Sprintf("(cn=%s)", ldap.EscapeFilter(groupName))
+    isGroupDN := strings.Contains(groupName, "=")
+    if isGroupDN {
+        searchBase = groupName
+        searchScope = ldap.ScopeBaseObject
+        groupFilter = "(objectClass=*)"
+    }
 
     groupSearchRequest := ldap.NewSearchRequest(
-        l.config.LdapBaseDN,
-        ldap.ScopeWholeSubtree,
+        searchBase,
+        searchScope,
         ldap.NeverDerefAliases,
         0, 0, false,
         groupFilter,
@@ -263,47 +361,40 @@ func (l *LDAPAuthenticator) isGroupMember(conn *ldap.Conn, userDN, username, gro
     sr, err := conn.Search(groupSearchRequest)
     if err != nil {
         log.Warn().Msgf("Group search failed: %v", err)
-        return false, err
-    }
-
-    for _, entry := range sr.Entries {
-        members := entry.GetAttributeValues("member")
-        memberUids := entry.GetAttributeValues("memberUid")
-        uniqueMembers := entry.GetAttributeValues("uniqueMember")
-
-        // 检查member属性（完整DN） (Check member attribute - full DN)
-        for _, member := range members {
-            if member == userDN || member == actualUserDN {
-                return true, nil
+    } else {
+        for _, entry := range sr.Entries {
+            if isGroupDN && !equalDN(entry.DN, groupName) {
+                continue
             }
-            // 也检查是否member DN包含用户名 (Also check if member DN contains the username)
-            if strings.Contains(strings.ToLower(member), strings.ToLower("cn="+username)) {
-                return true, nil
-            }
-        }
+            members := entry.GetAttributeValues("member")
+            memberUids := entry.GetAttributeValues("memberUid")
+            uniqueMembers := entry.GetAttributeValues("uniqueMember")
 
-        // 检查memberUid属性（仅用户名） (Check memberUid attribute - username only)
-        for _, memberUid := range memberUids {
-            if memberUid == username {
-                return true, nil
+            // 检查member属性（规范化完整DN精确匹配） (Check member attribute - exact normalized DN)
+            for _, member := range members {
+                if equalDN(member, userDN) || equalDN(member, actualUserDN) {
+                    return true, nil
+                }
             }
-        }
 
-        // 检查uniqueMember属性（完整DN） (Check uniqueMember attribute - full DN)
-        for _, uniqueMember := range uniqueMembers {
-            if uniqueMember == userDN {
-                return true, nil
+            // 检查memberUid属性（仅用户名精确匹配） (Check memberUid attribute - exact username)
+            for _, memberUid := range memberUids {
+                if memberUid == username {
+                    return true, nil
+                }
+            }
+
+            // 检查uniqueMember属性（规范化完整DN精确匹配） (Check uniqueMember attribute - exact normalized DN)
+            for _, uniqueMember := range uniqueMembers {
+                if equalDN(uniqueMember, userDN) || equalDN(uniqueMember, actualUserDN) {
+                    return true, nil
+                }
             }
         }
     }
 
     // 模式2：通过用户名搜索用户并检查memberOf属性 (Pattern 2: Search for user by username and check memberOf attribute)
-
-    // 使用配置的用户过滤器或默认的uid过滤器 (Use configured user filter or default uid filter)
-    userFilter := fmt.Sprintf(l.config.LdapUserFilter, username)
-    if l.config.LdapUserFilter == "" {
-        userFilter = fmt.Sprintf("(uid=%s)", username)
-    }
+    userFilter := l.buildUserFilter(username)
 
     userSearchRequest := ldap.NewSearchRequest(
         l.config.LdapBaseDN,
@@ -323,7 +414,7 @@ func (l *LDAPAuthenticator) isGroupMember(conn *ldap.Conn, userDN, username, gro
             memberOfValues := entry.GetAttributeValues("memberOf")
 
             for _, memberOf := range memberOfValues {
-                if strings.Contains(strings.ToLower(memberOf), strings.ToLower("cn="+groupName)) {
+                if memberOfMatchesGroup(memberOf, groupName) {
                     return true, nil
                 }
             }
@@ -336,10 +427,7 @@ func (l *LDAPAuthenticator) isGroupMember(conn *ldap.Conn, userDN, username, gro
 // 查找用户的实际DN (Find the user's actual DN)
 func (l *LDAPAuthenticator) findActualUserDN(conn *ldap.Conn, username string) (string, error) {
     // 使用配置的用户过滤器搜索用户 (Search for user using configured user filter)
-    userFilter := fmt.Sprintf(l.config.LdapUserFilter, username)
-    if l.config.LdapUserFilter == "" {
-        userFilter = fmt.Sprintf("(uid=%s)", username)
-    }
+    userFilter := l.buildUserFilter(username)
 
     userSearchRequest := ldap.NewSearchRequest(
         l.config.LdapBaseDN,
@@ -384,7 +472,7 @@ func (l *LDAPAuthenticator) checkIsAdmin(conn *ldap.Conn, userDN, username strin
     // 2) Check admin group membership
     adminGroups := strings.TrimSpace(l.config.LdapAdminGroup)
     if adminGroups != "" {
-        groups := strings.Split(adminGroups, ",")
+        groups := splitGroupList(adminGroups)
         for _, group := range groups {
             group = strings.TrimSpace(group)
             if group == "" {
