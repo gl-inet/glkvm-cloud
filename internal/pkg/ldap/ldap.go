@@ -240,7 +240,7 @@ func (l *LDAPAuthenticator) buildUserFilter(username string) string {
     if l.config.LdapUserFilter == "" {
         return fmt.Sprintf("(uid=%s)", escaped)
     }
-    return fmt.Sprintf(l.config.LdapUserFilter, escaped)
+    return strings.ReplaceAll(l.config.LdapUserFilter, "%s", escaped)
 }
 
 // 基于用户名搜索用户DN (Search for user DN based on username)

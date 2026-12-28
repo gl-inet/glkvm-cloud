@@ -239,4 +239,14 @@ func TestLDAPGroupMembershipExactMatching(t *testing.T) {
 	if got := NewLDAPAuthenticator(baseCfg("", "")).buildUserFilter("admin)(|(uid=*"); strings.Contains(got, ")(|(") {
 		t.Errorf("buildUserFilter did not escape metacharacters: %q", got)
 	}
+	multiCfg := baseCfg("", "")
+	multiCfg.LdapUserFilter = "(&(objectClass=person)(|(uid=%s)(mail=%s)))"
+	if got := NewLDAPAuthenticator(multiCfg).buildUserFilter("alice"); got != "(&(objectClass=person)(|(uid=alice)(mail=alice)))" {
+		t.Errorf("multi-placeholder buildUserFilter = %q", got)
+	}
+	noPlaceCfg := baseCfg("", "")
+	noPlaceCfg.LdapUserFilter = "(uid=fixed)"
+	if got := NewLDAPAuthenticator(noPlaceCfg).buildUserFilter("alice"); got != "(uid=fixed)" {
+		t.Errorf("no-placeholder buildUserFilter = %q", got)
+	}
 }
