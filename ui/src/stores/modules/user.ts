@@ -86,8 +86,9 @@ export const useUserStore = defineStore('user', () => {
             await reqLogout()
             logout()
         } catch (error) {
+            // Keep current page when server logout fails because the HttpOnly
+            // sid cookie cannot be cleared client-side; request.ts shows the error.
             console.log(error)
-            logout()
         }
     }
 

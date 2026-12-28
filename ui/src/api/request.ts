@@ -24,7 +24,14 @@ export const httpService = new HttpService(
             return Promise.reject(response.data)
         }
         if (code === RequestErrorCodeEnum.AUTH_REQUIRED) {
-            useUserStore().clearSessionState()
+            const userStore = useUserStore()
+            // If the user was already signed in (e.g. logged out in another tab),
+            // redirect back to /login; initial unauthenticated probes stay silent.
+            if (userStore.userInfo) {
+                userStore.autoLogout()
+            } else {
+                userStore.clearSessionState()
+            }
             return Promise.reject(response.data)
         }
 
@@ -39,6 +46,20 @@ export const httpService = new HttpService(
     },
     error => {
         console.log('请求错误', error)
+        const data = error?.response?.data
+        if (data && typeof data === 'object' && data.message) {
+            showErrorMessage(data)
+        } else if (error?.response?.status === 403) {
+            showErrorMessage(
+                { code: 'FORBIDDEN' as RequestErrorCodeEnum, message: 'Request rejected (403)' },
+                { translate: false },
+            )
+        } else if (error?.message) {
+            showErrorMessage(
+                { code: 'NETWORK_ERROR' as RequestErrorCodeEnum, message: error.message },
+                { translate: false },
+            )
+        }
         return Promise.reject(error)
     },
 )
