@@ -8,6 +8,7 @@
  */
 
 import { ref } from 'vue'
+import { message } from 'ant-design-vue'
 import { defineStore } from 'pinia'
 import { LocalStorageKeys, useLocalStorage } from '@/hooks/useLocalStorage'
 import { reqLogin, reqLogout, reqUserInfo } from '@/api/user'
@@ -85,10 +86,13 @@ export const useUserStore = defineStore('user', () => {
         try {
             await reqLogout()
             logout()
-        } catch (error) {
+        } catch (error: any) {
             // Keep current page when server logout fails because the HttpOnly
-            // sid cookie cannot be cleared client-side; request.ts shows the error.
+            // sid cookie cannot be cleared client-side.
             console.log(error)
+            if (!error?.response && !error?.code) {
+                message.error('Logout failed')
+            }
         }
     }
 

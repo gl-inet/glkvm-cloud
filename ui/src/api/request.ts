@@ -46,19 +46,17 @@ export const httpService = new HttpService(
     },
     error => {
         console.log('请求错误', error)
-        const data = error?.response?.data
-        if (data && typeof data === 'object' && data.message) {
-            showErrorMessage(data)
-        } else if (error?.response?.status === 403) {
-            showErrorMessage(
-                { code: 'FORBIDDEN' as RequestErrorCodeEnum, message: 'Request rejected (403)' },
-                { translate: false },
-            )
-        } else if (error?.message) {
-            showErrorMessage(
-                { code: 'NETWORK_ERROR' as RequestErrorCodeEnum, message: error.message },
-                { translate: false },
-            )
+        const resp = error?.response
+        if (resp) {
+            const data = resp.data
+            if (data && typeof data === 'object' && data.message) {
+                showErrorMessage(data)
+            } else if (resp.status === 403) {
+                showErrorMessage(
+                    { code: 'FORBIDDEN' as RequestErrorCodeEnum, message: 'Request rejected (403)' },
+                    { translate: false },
+                )
+            }
         }
         return Promise.reject(error)
     },
