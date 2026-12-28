@@ -70,7 +70,7 @@ cd glkvm-cloud/docker-compose/
 - `LDAP_BIND_PASSWORD`：服务账号密码
 - `LDAP_BASE_DN`：用户查询的 Base DN
 - `LDAP_USER_FILTER`：用户查询过滤器（默认 `(uid=%s)`）
-- `LDAP_ALLOWED_GROUPS`：允许访问的群组列表（可选）
+- `LDAP_ALLOWED_GROUPS`：允许访问的群组列表（可选；普通组名用逗号分隔，多个完整 DN 用分号 `;` 分隔）
 - `LDAP_ALLOWED_USERS`：允许访问的用户列表（可选）
 - `LDAP_ADMIN_GROUP` / `LDAP_ADMIN_USERS`：给予管理员角色的群组和用户名（可选；普通组名用逗号分隔，若填写多个完整 DN 请用分号 `;` 分隔）。其他 LDAP 用户为运维员角色
 

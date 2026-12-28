@@ -70,7 +70,7 @@ You need Docker and Docker Compose 1.27 or later, or the `docker compose` plugin
    - `LDAP_BIND_PASSWORD`: service account password
    - `LDAP_BASE_DN`: search base for user queries
    - `LDAP_USER_FILTER`: LDAP query filter (default: `(uid=%s)`)
-   - `LDAP_ALLOWED_GROUPS`: comma-separated list of authorized groups (optional)
+   - `LDAP_ALLOWED_GROUPS`: list of authorized groups (optional; comma-separated for short CNs, semicolon `;`-separated for multiple full DNs)
    - `LDAP_ALLOWED_USERS`: comma-separated list of authorized users (optional)
    - `LDAP_ADMIN_GROUP` / `LDAP_ADMIN_USERS`: groups and usernames that get the admin role (optional; comma-separated for short CNs, semicolon `;`-separated for multiple full DNs). Other LDAP users get the Operator role
 
