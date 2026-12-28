@@ -227,3 +227,13 @@ func TestScriptStopsOffKVM(t *testing.T) {
 		t.Error("the script went on to install itself")
 	}
 }
+
+func TestScriptDetectsRttySF(t *testing.T) {
+	s, err := Render(params(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(s.Text, "pidof rtty-go") || !strings.Contains(s.Text, "pidof rtty-sf") {
+		t.Error("legacy script must check for both rtty-go and rtty-sf")
+	}
+}

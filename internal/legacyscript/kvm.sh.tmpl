@@ -8,8 +8,8 @@ if [ ! -r /proc/gl-hw-info/device_ddns ]; then
 	echo "This script is for GL KVM devices only." >&2
 	exit 1
 fi
-if pidof rtty-go >/dev/null 2>&1; then
-	echo "rtty-go is running: this KVM joins platforms with an access code." >&2
+if pidof rtty-go >/dev/null 2>&1 || pidof rtty-sf >/dev/null 2>&1; then
+	echo "rtty-go or rtty-sf is running: this KVM joins platforms with an access code." >&2
 	echo "Add it with an access code, or leave its current platform on the KVM first." >&2
 	exit 1
 fi
